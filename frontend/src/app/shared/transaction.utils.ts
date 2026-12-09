@@ -248,8 +248,8 @@ export function extractDERSignaturesASM(script_asm: string): SigInfo[] {
 }
 
 /**
- * Signatures of a Pay-to-Merkle-Root spend: P-521 Schnorr signatures in the ECC leaf version,
- * SHRINCS or hybrid signatures (which always end in a sighash byte) in the PQC leaf version
+ * Signatures of a Pay-to-Merkle-Root spend: P-521 or P-521 + secp256k1 signatures in the ECC leaf
+ * version, SHRINCS or hybrid signatures (which always end in a sighash byte) in the PQC leaf version
  */
 export function extractP2mrSignatures(witness: string[]): SigInfo[] {
   const spend = decodeP2mrSpend(parseP2mr(witness || []));
@@ -603,7 +603,7 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
         return true;
       }
       // stack items of the ECC leaf version must be within MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE
-      if (leafVersion === P2MR_LEAF_ECC && p2mrInfo.stack.some(v => v.length > 133 * 2)) {
+      if (leafVersion === P2MR_LEAF_ECC && p2mrInfo.stack.some(v => v.length > 197 * 2)) {
         return true;
       }
     }

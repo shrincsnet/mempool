@@ -627,6 +627,12 @@
           <td class="wrap">{{ item.key.p521 }}</td>
         </tr>
       }
+      @if (item.key.secp256k1) {
+        <tr>
+          <td>secp256k1 key</td>
+          <td class="wrap">{{ item.key.secp256k1 }}</td>
+        </tr>
+      }
       @if (item.key.type === 'unknown') {
         <tr>
           <td>key data</td>

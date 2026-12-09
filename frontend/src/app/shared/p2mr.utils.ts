@@ -1,14 +1,19 @@
 /**
- * Pay-to-Merkle-Root (P2MR, BIP 360) outputs with SHRINCS and P-521 keys, as specified by
- * doc/p2mr-pqc.md of https://github.com/portlandhodl/bitcoin (branch 26-12-08-p2mr-shrincs-p521).
+ * Pay-to-Merkle-Root (P2MR, BIP 360) outputs with SHRINCS, P-521 and secp256k1 hybrid keys, as specified
+ * by doc/p2mr-pqc.md of https://github.com/shrincsnet/bitcoin-dev (branch 26-12-08-p2mr-shrincs-p521).
  *
  * - The output is a witness program of version 2: OP_2 <32-byte Merkle root>. There is no internal
  *   key and no key path.
  * - The witness is <stack items...> <script> <control block> [annex], where the control block is one
  *   byte (leaf version | 1) followed by the Merkle branch.
- * - Leaf version 0xc2 is the PQC leaf version: keys are a type byte and a SHRINCS key (0x01), or a
- *   type byte, a SHRINCS key and a P-521 key (0x03, "hybrid").
- * - Leaf version 0xc4 is the ECC leaf version: keys are 66-byte x-only P-521 keys.
+ * - Leaf version 0xc2 is the PQC leaf version: keys are a type byte (a bitmask: 0x01 SHRINCS,
+ *   0x02 P-521, 0x04 secp256k1) and then the keys of the type: a SHRINCS key (0x01), a SHRINCS key and
+ *   a P-521 key (0x03, "hybrid"), or a SHRINCS key, a P-521 key and an x-only secp256k1 key (0x07).
+ * - Leaf version 0xc4 is the ECC leaf version: keys are 66-byte x-only P-521 keys, or 98-byte hybrid
+ *   keys of a P-521 key and an x-only secp256k1 key.
+ * - A hybrid signature is the signatures of its parts, weakest first (secp256k1, P-521, SHRINCS),
+ *   then the sighash byte (mandatory in 0xc2, optional in 0xc4). Each part signs the sighash and the
+ *   signature parts before it.
  */
 import type { ParsedTaproot } from '@app/shared/transaction.utils';
 
@@ -16,9 +21,12 @@ export const P2MR_LEAF_PQC = 0xc2;
 export const P2MR_LEAF_ECC = 0xc4;
 export const P2MR_KEY_TYPE_SHRINCS = 0x01;
 export const P2MR_KEY_TYPE_HYBRID = 0x03;
+export const P2MR_KEY_TYPE_HYBRID_SECP256K1 = 0x07;
 export const SHRINCS_PUBLIC_KEY_SIZE = 48;
 export const P521_PUBLIC_KEY_SIZE = 66;
 export const P521_SIGNATURE_SIZE = 132;
+export const SECP256K1_PUBLIC_KEY_SIZE = 32;
+export const SECP256K1_SIGNATURE_SIZE = 64;
 export const SHRINCS_STATELESS_SIGNATURE_SIZE = 5777;
 
 const SHRINCS_N = 16;
@@ -26,7 +34,7 @@ const SHRINCS_WOTS_C_SIGNATURE_SIZE = 514;
 const SHRINCS_STATELESS_INDICATOR = 255;
 
 export type P2mrLeafType = 'pqc' | 'ecc' | 'unknown';
-export type P2mrKeyType = 'shrincs' | 'hybrid' | 'p521' | 'unknown';
+export type P2mrKeyType = 'shrincs' | 'hybrid' | 'hybrid_secp256k1' | 'p521' | 'p521_secp256k1' | 'unknown';
 
 export interface P2mrKey {
   type: P2mrKeyType;
@@ -36,6 +44,8 @@ export interface P2mrKey {
   shrincs?: string;
   /** the 66-byte x-only P-521 key, if any */
   p521?: string;
+  /** the 32-byte x-only secp256k1 key, if any */
+  secp256k1?: string;
 }
 
 export interface ShrincsSignatureInfo {
@@ -54,6 +64,8 @@ export interface P2mrSignature {
   size: number;
   /** sighash type byte, 0 for SIGHASH_DEFAULT; null if the item cannot be a signature for the key */
   sighash: number | null;
+  /** the 64-byte BIP 340 secp256k1 signature, if any */
+  secp256k1?: string;
   /** the 132-byte P-521 Schnorr signature, if any */
   p521?: string;
   /** the SHRINCS signature, if any */
@@ -105,7 +117,9 @@ export function p2mrKeyLabel(type: P2mrKeyType): string {
   switch (type) {
     case 'shrincs': return 'SHRINCS';
     case 'hybrid': return 'SHRINCS + P-521';
+    case 'hybrid_secp256k1': return 'SHRINCS + P-521 + secp256k1';
     case 'p521': return 'P-521';
+    case 'p521_secp256k1': return 'P-521 + secp256k1';
     default: return 'unknown key type';
   }
 }
@@ -156,6 +170,14 @@ export function decodeP2mrKey(hex: string, leafVersion: number): P2mrKey {
     if (size === P521_PUBLIC_KEY_SIZE) {
       return { type: 'p521', hex, p521: hex };
     }
+    if (size === P521_PUBLIC_KEY_SIZE + SECP256K1_PUBLIC_KEY_SIZE) {
+      return {
+        type: 'p521_secp256k1',
+        hex,
+        p521: hex.slice(0, P521_PUBLIC_KEY_SIZE * 2),
+        secp256k1: hex.slice(P521_PUBLIC_KEY_SIZE * 2),
+      };
+    }
   } else if (leafVersion === P2MR_LEAF_PQC) {
     const type = parseInt(hex.slice(0, 2), 16);
     if (type === P2MR_KEY_TYPE_SHRINCS && size === 1 + SHRINCS_PUBLIC_KEY_SIZE) {
@@ -167,6 +189,17 @@ export function decodeP2mrKey(hex: string, leafVersion: number): P2mrKey {
         hex,
         shrincs: hex.slice(2, 2 + SHRINCS_PUBLIC_KEY_SIZE * 2),
         p521: hex.slice(2 + SHRINCS_PUBLIC_KEY_SIZE * 2),
+      };
+    }
+    if (type === P2MR_KEY_TYPE_HYBRID_SECP256K1 && size === 1 + SHRINCS_PUBLIC_KEY_SIZE + P521_PUBLIC_KEY_SIZE + SECP256K1_PUBLIC_KEY_SIZE) {
+      const p521Start = 2 + SHRINCS_PUBLIC_KEY_SIZE * 2;
+      const secp256k1Start = p521Start + P521_PUBLIC_KEY_SIZE * 2;
+      return {
+        type: 'hybrid_secp256k1',
+        hex,
+        shrincs: hex.slice(2, p521Start),
+        p521: hex.slice(p521Start, secp256k1Start),
+        secp256k1: hex.slice(secp256k1Start),
       };
     }
   }
@@ -332,6 +365,37 @@ export function decodeP2mrSignature(hex: string, key: P2mrKey): P2mrSignature | 
         wellFormed: shrincs.kind !== 'malformed' && VALID_SIGHASH_BYTES.includes(lastByte),
       };
     }
+    case 'p521_secp256k1': {
+      const partsSize = SECP256K1_SIGNATURE_SIZE + P521_SIGNATURE_SIZE;
+      if (size !== partsSize && size !== partsSize + 1) {
+        return { hex, size, sighash: null, wellFormed: false };
+      }
+      const explicitSighash = size === partsSize + 1;
+      return {
+        hex,
+        size,
+        sighash: explicitSighash ? lastByte : 0,
+        secp256k1: hex.slice(0, SECP256K1_SIGNATURE_SIZE * 2),
+        p521: hex.slice(SECP256K1_SIGNATURE_SIZE * 2, partsSize * 2),
+        wellFormed: !explicitSighash || VALID_SIGHASH_BYTES.includes(lastByte),
+      };
+    }
+    case 'hybrid_secp256k1': {
+      const partsSize = SECP256K1_SIGNATURE_SIZE + P521_SIGNATURE_SIZE;
+      if (size <= partsSize + 1) {
+        return { hex, size, sighash: null, wellFormed: false };
+      }
+      const shrincs = decodeShrincsSignature(hex.slice(partsSize * 2, -2));
+      return {
+        hex,
+        size,
+        sighash: lastByte,
+        secp256k1: hex.slice(0, SECP256K1_SIGNATURE_SIZE * 2),
+        p521: hex.slice(SECP256K1_SIGNATURE_SIZE * 2, partsSize * 2),
+        shrincs,
+        wellFormed: shrincs.kind !== 'malformed' && VALID_SIGHASH_BYTES.includes(lastByte),
+      };
+    }
     default:
       return { hex, size, sighash: null, wellFormed: false };
   }
@@ -376,12 +440,15 @@ export function p2mrLeafScriptLabel(scriptHex: string, leafVersion: number): str
   return leaf.template === 'pk' ? name : `${leaf.threshold} of ${leaf.keys.length} ${name}`;
 }
 
-/** The signature scheme(s) of a signature, in a few words: e.g. "P-521 + SHRINCS stateful". */
+/** The signature scheme(s) of a signature, weakest first, in a few words: e.g. "P-521 + SHRINCS stateful". */
 export function p2mrSignatureScheme(signature: P2mrSignature | null | undefined): string {
   if (!signature) {
     return 'none';
   }
   const parts: string[] = [];
+  if (signature.secp256k1) {
+    parts.push('secp256k1');
+  }
   if (signature.p521) {
     parts.push('P-521');
   }
@@ -418,6 +485,9 @@ export function describeP2mrSignature(signature: P2mrSignature | null | undefine
     return 'no signature';
   }
   const parts: string[] = [];
+  if (signature.secp256k1) {
+    parts.push(`secp256k1 BIP 340 Schnorr (${SECP256K1_SIGNATURE_SIZE} bytes)`);
+  }
   if (signature.p521) {
     parts.push(`P-521 Schnorr (${P521_SIGNATURE_SIZE} bytes)`);
   }

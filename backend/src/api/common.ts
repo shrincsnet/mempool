@@ -188,7 +188,8 @@ export class Common {
 
   /**
    * Sighash flags of a Pay-to-Merkle-Root spend
-   *  - ECC leaf version (0xc4): 132-byte P-521 signatures (SIGHASH_DEFAULT), or 133 bytes with a sighash byte
+   *  - ECC leaf version (0xc4): 132-byte P-521 signatures (SIGHASH_DEFAULT), or 133 bytes with a sighash byte;
+   *    196-byte P-521 + secp256k1 hybrid signatures (SIGHASH_DEFAULT), or 197 bytes with a sighash byte
    *  - PQC leaf version (0xc2): SHRINCS or hybrid signatures always end in a sighash byte
    */
   static setP2mrSighashFlags(flags: bigint, witness: string[]): bigint {
@@ -204,9 +205,9 @@ export class Common {
         continue;
       }
       if (leafVersion === 0xc4) {
-        if (w.length === 132 * 2) {
+        if (w.length === 132 * 2 || w.length === 196 * 2) {
           flags |= TransactionFlags.sighash_default;
-        } else if (w.length === 133 * 2) {
+        } else if (w.length === 133 * 2 || w.length === 197 * 2) {
           flags |= this.setSighashFlags(flags, w);
         }
       } else if (leafVersion === 0xc2 && w.length >= 549 * 2) {
@@ -333,7 +334,7 @@ export class Common {
           return true;
         }
         // stack items of the ECC leaf version must be within MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE
-        if (leafVersion === 0xc4 && vin.witness.slice(0, -2).some(v => v.length > 133 * 2)) {
+        if (leafVersion === 0xc4 && vin.witness.slice(0, -2).some(v => v.length > 197 * 2)) {
           return true;
         }
       }
