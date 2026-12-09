@@ -360,3 +360,23 @@ footer .nowrap {
   font-size: 8px;
   margin-left: 1em;
 }
+
+// SHRINCSnet branding: the shrincsnet GitHub organisation's logo and the network's name
+.shrincsnet-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shrincsnet-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 8px;
+}
+
+.shrincsnet-name {
+  font-size: 26px;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+}

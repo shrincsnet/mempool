@@ -327,3 +327,26 @@ main {
   top: 65px;
   padding-bottom: 20px;
 }
+
+// SHRINCSnet branding: the shrincsnet GitHub organisation's logo and the network's name
+.shrincsnet-brand {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  height: 35px;
+}
+
+.shrincsnet-logo {
+  width: 35px;
+  height: 35px;
+  border-radius: 6px;
+}
+
+.shrincsnet-name {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  white-space: nowrap;
+}

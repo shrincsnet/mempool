@@ -7,8 +7,10 @@
           @if (enterpriseInfo?.footer_img) {
             <img [src]="enterpriseInfo?.footer_img" [alt]="enterpriseInfo.title" height="60px" class="enterprise-logo">
           } @else {
-            <app-svg-images *ngIf="officialMempoolSpace" name="officialMempoolSpace" viewBox="0 0 500 126"></app-svg-images>
-            <app-svg-images *ngIf="!officialMempoolSpace" name="mempoolSpace" viewBox="0 0 500 126"></app-svg-images>
+            <span class="shrincsnet-brand">
+              <img src="/resources/shrincsnet-logo.png" alt="SHRINCSnet" class="shrincsnet-logo">
+              <span class="shrincsnet-name">SHRINCSnet</span>
+            </span>
           }
         </div>
         @if (!enterpriseInfo?.footer_img) {
