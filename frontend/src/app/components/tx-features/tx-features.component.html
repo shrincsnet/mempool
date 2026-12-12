@@ -27,11 +27,14 @@
 @if (isP2mr) {
   <span class="badge badge-success mr-1" i18n-ngbTooltip="tx-features.tag.p2mr-tooltip" ngbTooltip="This transaction uses Pay-to-Merkle-Root (BIP 360) outputs" placement="bottom">P2MR</span>
 }
+@if (hashCover) {
+  <span class="badge badge-hashcover mr-1" ngbTooltip="HashCover: an input is spent through a P2MR tapscript leaf (0xc0) or a Taproot leaf with OP_CHECKSHRINCS, SHRINCS signatures in tapscript" placement="bottom">HashCover</span>
+}
 @if (p2mrPqc) {
-  <span class="badge badge-success mr-1" ngbTooltip="An input is spent through the PQC leaf version, with SHRINCS post-quantum signatures" placement="bottom">PQC</span>
+  <span class="badge badge-success mr-1" ngbTooltip="Delving design: an input is spent through the PQC leaf version (0xc2), with SHRINCS post-quantum signatures" placement="bottom">PQC</span>
 }
 @if (p2mrEcc) {
-  <span class="badge badge-warning mr-1" ngbTooltip="An input is spent through the ECC leaf version, with P-521 signatures. This leaf version is disabled once the Tripwire is tripped" placement="bottom">ECC</span>
+  <span class="badge badge-warning mr-1" ngbTooltip="Delving design: an input is spent through the ECC leaf version (0xc4), with P-521 signatures. This leaf version is disabled once the Tripwire is tripped" placement="bottom">ECC</span>
 }
 <ng-template [ngIf]="rbfEnabled">
 <span *ngIf="isRbfTransaction; else rbfDisabled" class="badge badge-success" i18n-ngbTooltip="RBF tooltip" ngbTooltip="This transaction supports Replace-By-Fee (RBF) allowing fee bumping" placement="bottom" i18n="tx-features.tag.rbf|RBF">RBF</span>

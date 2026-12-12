@@ -6,7 +6,7 @@ import { StateService } from '@app/services/state.service';
 import { hash, Hash } from '@app/shared/sha256';
 import { AddressType, AddressTypeInfo, detectAddressType } from '@app/shared/address-utils';
 import * as secp256k1 from '@noble/secp256k1';
-import { parseP2mr, decodeP2mrSpend, P2MR_LEAF_PQC, P2MR_LEAF_ECC } from '@app/shared/p2mr.utils';
+import { parseP2mr, decodeP2mrSpend, isHashCoverSpend, usesCheckShrincs, P2MR_LEAF_PQC, P2MR_LEAF_ECC, LEAF_TAPSCRIPT, HASHCOVER_ACTIVATION_HEIGHT } from '@app/shared/p2mr.utils';
 
 // Bitcoin Core default policy settings
 const MAX_STANDARD_TX_WEIGHT = 400_000;
@@ -251,8 +251,9 @@ export function extractDERSignaturesASM(script_asm: string): SigInfo[] {
  * Signatures of a Pay-to-Merkle-Root spend: P-521 or P-521 + secp256k1 signatures in the ECC leaf
  * version, SHRINCS or hybrid signatures (which always end in a sighash byte) in the PQC leaf version
  */
-export function extractP2mrSignatures(witness: string[]): SigInfo[] {
-  const spend = decodeP2mrSpend(parseP2mr(witness || []));
+export function extractP2mrSignatures(witness: string[], taproot = false): SigInfo[] {
+  // taproot: a Taproot script path spend with OP_CHECKSHRINCS* (HashCover); decodeP2mrSpend ignores other ones
+  const spend = decodeP2mrSpend(taproot ? parseTaproot(witness || []) : parseP2mr(witness || []));
   const signatures: SigInfo[] = [];
   for (const { signature } of (spend?.keys || [])) {
     if (signature && signature.wellFormed && signature.sighash !== null) {
@@ -324,7 +325,8 @@ export function processInputSignatures(vin: Vin): SigInfo[] {
       break;
     case 'v1_p2tr': {
       const taprootInfo = parseTaproot(vin.witness);
-      signatures = extractSchnorrSignatures(taprootInfo.stack);
+      // HashCover: SHRINCS and secp256k1 signatures of a leaf with OP_CHECKSHRINCS*
+      signatures = isHashCoverSpend(taprootInfo) ? extractP2mrSignatures(vin.witness, true) : extractSchnorrSignatures(taprootInfo.stack);
     } break;
     case 'v2_p2mr':
       signatures = extractP2mrSignatures(vin.witness);
@@ -587,18 +589,31 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
         }
       }
     }
-    // Pay-to-Merkle-Root (BIP 360) with the PQC (0xc2) and ECC (0xc4) leaf versions
+    // Pay-to-Merkle-Root (BIP 360) with the PQC (0xc2) and ECC (0xc4) leaf versions, and HashCover's
+    // tapscript leaves (0xc0) from its activation height
     if (vin.prevout?.scriptpubkey_type === 'v2_p2mr' && vin.witness?.length) {
       const p2mrInfo = parseP2mr(vin.witness);
       // annex is non-standard
       if (p2mrInfo.annex) {
         return true;
       }
-      // a missing control block, or one of a tree of a single leaf (anyone-can-spend), is non-standard
-      if (!p2mrInfo.scriptPath || !p2mrInfo.scriptPath.merkleBranches.length) {
+      if (!p2mrInfo.scriptPath) {
         return true;
       }
       const leafVersion = p2mrInfo.scriptPath.leafVersion;
+      const hashCover = leafVersion === LEAF_TAPSCRIPT && (height === undefined || height === null || height >= HASHCOVER_ACTIVATION_HEIGHT);
+      if (hashCover) {
+        // tapscript items are limited to 80 bytes, or 5778 if the script uses OP_CHECKSHRINCS* (a SHRINCSnet policy)
+        const limit = usesCheckShrincs(p2mrInfo.scriptPath.script) ? 5778 : MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+        if (p2mrInfo.stack.some(v => v.length > limit * 2)) {
+          return true;
+        }
+        continue;
+      }
+      // a tree of a single leaf (anyone-can-spend) is non-standard
+      if (!p2mrInfo.scriptPath.merkleBranches.length) {
+        return true;
+      }
       if (leafVersion !== P2MR_LEAF_PQC && leafVersion !== P2MR_LEAF_ECC) {
         return true;
       }
@@ -922,7 +937,14 @@ export function getTransactionFlags(tx: Transaction, cpfpInfo?: CpfpInfo, replac
         if (vin.witness?.length && parseP2mr(vin.witness).annex) {
           flags |= TransactionFlags.annex;
         }
+        if (vin.witness?.length >= 2 && isHashCoverSpend(parseP2mr(vin.witness))) {
+          flags |= TransactionFlags.hashcover;
+        }
       } break;
+    }
+    // HashCover: a Taproot script path spend with OP_CHECKSHRINCS*
+    if (vin.prevout?.scriptpubkey_type === 'v1_p2tr' && vin.witness?.length >= 2 && isHashCoverSpend(parseTaproot(vin.witness))) {
+      flags |= TransactionFlags.hashcover;
     }
 
     // sighash flags
@@ -2526,6 +2548,10 @@ const opcodes = {
   184: 'OP_NOP9',
   185: 'OP_NOP10',
   186: 'OP_CHECKSIGADD',
+  // HashCover (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
+  210: 'OP_CHECKSHRINCS',
+  211: 'OP_CHECKSHRINCSVERIFY',
+  212: 'OP_CHECKSHRINCSADD',
   253: 'OP_PUBKEYHASH',
   254: 'OP_PUBKEY',
   255: 'OP_INVALIDOPCODE',

@@ -28,6 +28,30 @@ which run that node.
 - **Standardness.** P2MR spends follow the node's policy: an annex, a tree of a single leaf, an
   undefined leaf version and oversized stack items of the ECC leaf version are non-standard.
 
+## HashCover
+
+SHRINCSnet also runs [HashCover](https://hashcover.org/) from height 1850 (BIP draft
+[bip-checkshrincs], node [shrincsnet/bitcoin-dev#2]): `OP_CHECKSHRINCS`, `OP_CHECKSHRINCSVERIFY`
+and `OP_CHECKSHRINCSADD` (`0xd2`–`0xd4`) in BIP 342 tapscript, in Taproot script paths and in
+P2MR leaves of version `0xc0`, which run tapscript at every depth. The explorer labels it:
+
+- **Script ASM** names the three opcodes, in place of `OP_RETURN_210`–`212`.
+- **Badge.** Transactions that spend a P2MR `0xc0` leaf or a Taproot leaf with `OP_CHECKSHRINCS*`
+  get a **HashCover** badge, beside **PQC** and **ECC** (now described as the Delving design's leaf
+  versions). A `hashcover` transaction flag drives a **HashCover** filter in the block views.
+- **Spend panel.** Those inputs get a **HashCover** spend panel (also for Taproot): the proposal,
+  the leaf, the keys (x-only secp256k1 with `OP_CHECKSIG*`, bare 48-byte SHRINCS keys with
+  `OP_CHECKSHRINCS*`) for the templates `<KEY> CHECK`, chains of `CHECK*VERIFY` ending in a check
+  (hybrids such as `<k1> OP_CHECKSIGVERIFY <shrincs> OP_CHECKSHRINCS`) and `CHECK*ADD` thresholds,
+  and each signature: BIP 340, or SHRINCS stateful (with its one-time key) or stateless, with its
+  size and optional sighash byte.
+- **Script trees.** Address pages label HashCover leaves ("HashCover SHRINCS", "HashCover secp256k1
+  + SHRINCS", ...), for P2MR and Taproot addresses.
+- **Single leaf.** A P2MR tree of a single `0xc0` leaf runs its script (BIP 360 0.13.0) and is no
+  longer flagged as spendable by anyone; one of `0xc2` or `0xc4` still is.
+- **Standardness.** From height 1850, P2MR `0xc0` spends are standard, with tapscript's 80-byte
+  stack items, or 5778 bytes when the script contains `OP_CHECKSHRINCS*` (SHRINCSnet's relay policy).
+
 ## What it does not do
 
 - It does not verify signatures. It reads their encoding only.
@@ -52,3 +76,5 @@ output type and the Tripwire endpoint; with any other node the explorer behaves 
 
 [BIP 360]: https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki
 [portlandhodl/bitcoin]: https://github.com/portlandhodl/bitcoin/blob/26-12-08-p2mr-shrincs-p521/doc/p2mr-pqc.md
+[bip-checkshrincs]: https://github.com/bitcoin/bips/compare/master...bitcoin-hashcover:bips:p2mr-checkshrincs
+[shrincsnet/bitcoin-dev#2]: https://github.com/shrincsnet/bitcoin-dev/pull/2

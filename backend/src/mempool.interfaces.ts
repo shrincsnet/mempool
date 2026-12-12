@@ -257,6 +257,7 @@ export const TransactionFlags = {
   v2:                                                          0b00001000n,
   v3:                                                          0b00010000n,
   nonstandard:                                                 0b00100000n,
+  hashcover:                                                   0b01000000n, // HashCover: P2MR leaf 0xc0 or Taproot OP_CHECKSHRINCS*
   // address types
   p2pk:                                               0b00000001_00000000n,
   p2ms:                                               0b00000010_00000000n,

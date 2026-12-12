@@ -2,7 +2,8 @@ import { Component, ChangeDetectionStrategy, OnChanges, Input } from '@angular/c
 import { calcSegwitFeeGains, isFeatureActive } from '@app/bitcoin.utils';
 import { Transaction } from '@interfaces/electrs.interface';
 import { StateService } from '@app/services/state.service';
-import { parseP2mr, P2MR_LEAF_PQC, P2MR_LEAF_ECC } from '@app/shared/p2mr.utils';
+import { parseP2mr, isHashCoverSpend, P2MR_LEAF_PQC, P2MR_LEAF_ECC } from '@app/shared/p2mr.utils';
+import { parseTaproot } from '@app/shared/transaction.utils';
 
 @Component({
   selector: 'app-tx-features',
@@ -27,6 +28,8 @@ export class TxFeaturesComponent implements OnChanges {
   isP2mr: boolean;
   p2mrPqc: boolean;
   p2mrEcc: boolean;
+  // HashCover: an input spends a P2MR leaf of version 0xc0 or a Taproot leaf with OP_CHECKSHRINCS*
+  hashCover: boolean;
 
   segwitEnabled: boolean;
   rbfEnabled: boolean;
@@ -52,5 +55,8 @@ export class TxFeaturesComponent implements OnChanges {
     this.p2mrPqc = p2mrLeafVersions.includes(P2MR_LEAF_PQC);
     this.p2mrEcc = p2mrLeafVersions.includes(P2MR_LEAF_ECC);
     this.isP2mr = p2mrLeafVersions.length > 0 || this.tx.vout.some((v) => v.scriptpubkey_type === 'v2_p2mr');
+    this.hashCover = this.tx.vin.some((v) => v.witness?.length >= 2 && (
+      (v.prevout?.scriptpubkey_type === 'v2_p2mr' && isHashCoverSpend(parseP2mr(v.witness))) ||
+      (v.prevout?.scriptpubkey_type === 'v1_p2tr' && isHashCoverSpend(parseTaproot(v.witness)))));
   }
 }
