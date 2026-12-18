@@ -341,6 +341,9 @@ class TransactionUtils {
           b.push('OP_CSV');
         } else if (op === 0xba) {
           b.push('OP_CHECKSIGADD');
+        } else if (op >= 0xd2 && op <= 0xd4) {
+          // HashCover (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
+          b.push(['OP_CHECKSHRINCS', 'OP_CHECKSHRINCSVERIFY', 'OP_CHECKSHRINCSADD'][op - 0xd2]);
         } else {
           const opcode = bitcoinjs.script.toASM([ op ]);
           if (opcode && op < 0xfd) {

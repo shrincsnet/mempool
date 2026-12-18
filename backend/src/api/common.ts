@@ -19,6 +19,10 @@ const MAX_P2SH_SIGOPS = 15;
 const MAX_STANDARD_P2WSH_STACK_ITEMS = 100;
 const MAX_STANDARD_P2WSH_STACK_ITEM_SIZE = 80;
 const MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE = 80;
+// HashCover (bip-checkshrincs) on SHRINCSnet: active from this height; tapscripts with OP_CHECKSHRINCS*
+// may have standard stack items of up to 5778 bytes (a stateless SHRINCS signature and its sighash byte)
+const HASHCOVER_ACTIVATION_HEIGHT = 1850;
+const MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE = 5778;
 const MAX_STANDARD_P2WSH_SCRIPT_SIZE = 3600;
 const MAX_STANDARD_SCRIPTSIG_SIZE = 1650;
 const DUST_RELAY_TX_FEE = 3;
@@ -186,6 +190,60 @@ export class Common {
     return flags;
   }
 
+  /** Whether a script (hex) contains OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY or OP_CHECKSHRINCSADD (HashCover). */
+  static usesCheckShrincs(scriptHex: string): boolean {
+    const b = Buffer.from(scriptHex || '', 'hex');
+    for (let i = 0; i < b.length;) {
+      const op = b[i++];
+      if (op >= 0xd2 && op <= 0xd4) {
+        return true;
+      }
+      if (op >= 0x01 && op <= 0x4b) {
+        i += op;
+      } else if (op >= 0x4c && op <= 0x4e) {
+        const n = op === 0x4c ? 1 : op === 0x4d ? 2 : 4;
+        if (i + n > b.length) {
+          return false;
+        }
+        i += n + b.readUIntLE(i, n);
+      }
+    }
+    return false;
+  }
+
+  /** The leaf version and script of a Taproot or P2MR script path spend, or null. */
+  static scriptPath(witness: string[]): { leafVersion: number, script: string, depth: number } | null {
+    if (!witness || witness.length < 2) {
+      return null;
+    }
+    const hasAnnex = witness.length > 2 && witness[witness.length - 1].startsWith('50');
+    const controlBlock = witness[witness.length - (hasAnnex ? 2 : 1)] || '';
+    if (!controlBlock.length) {
+      return null;
+    }
+    return {
+      leafVersion: parseInt(controlBlock.slice(0, 2), 16) & 0xfe,
+      script: witness[witness.length - (hasAnnex ? 3 : 2)] || '',
+      depth: Math.floor((controlBlock.length - 2) / 64),
+    };
+  }
+
+  /** HashCover: a P2MR spend through a leaf of version 0xc0, or a Taproot leaf with OP_CHECKSHRINCS*. */
+  static isHashCoverSpend(vin: IEsploraApi.Vin): boolean {
+    const type = vin.prevout?.scriptpubkey_type;
+    if (type !== 'v2_p2mr' && type !== 'v1_p2tr') {
+      return false;
+    }
+    const sp = this.scriptPath(vin.witness);
+    if (!sp || sp.leafVersion !== 0xc0) {
+      return false;
+    }
+    if (type === 'v1_p2tr' && vin.witness.length < 2) {
+      return false;
+    }
+    return type === 'v2_p2mr' || this.usesCheckShrincs(sp.script);
+  }
+
   /**
    * Sighash flags of a Pay-to-Merkle-Root spend
    *  - ECC leaf version (0xc4): 132-byte P-521 signatures (SIGHASH_DEFAULT), or 133 bytes with a sighash byte;
@@ -212,6 +270,13 @@ export class Common {
         }
       } else if (leafVersion === 0xc2 && w.length >= 549 * 2) {
         flags |= this.setSighashFlags(flags, w);
+      } else if (leafVersion === 0xc0) {
+        // HashCover tapscript: BIP 340 signatures (64/65 bytes) as in Taproot
+        if (w.length === 64 * 2) {
+          flags |= TransactionFlags.sighash_default;
+        } else if (w.length === 65 * 2) {
+          flags |= this.setSighashFlags(flags, w);
+        }
       }
     }
     return flags;
@@ -325,11 +390,24 @@ export class Common {
           return true;
         }
         const controlBlock = vin.witness[vin.witness.length - 1] || '';
-        // an empty control block, or one of a tree of a single leaf (anyone-can-spend), is non-standard
-        if (vin.witness.length < 2 || controlBlock.length < 66) {
+        if (vin.witness.length < 2 || !controlBlock.length) {
           return true;
         }
         const leafVersion = parseInt(controlBlock.slice(0, 2), 16) & 0xfe;
+        // HashCover: leaves of version 0xc0 are tapscript at every depth from its activation height, with
+        // tapscript's 80-byte stack items, or 5778 bytes if the script uses OP_CHECKSHRINCS* (a SHRINCSnet policy)
+        if (leafVersion === 0xc0 && (height === undefined || height === null || height >= HASHCOVER_ACTIVATION_HEIGHT)) {
+          const script = vin.witness[vin.witness.length - 2] || '';
+          const limit = this.usesCheckShrincs(script) ? MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE : MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+          if (vin.witness.slice(0, -2).some(v => v.length > limit * 2)) {
+            return true;
+          }
+          continue;
+        }
+        // a tree of a single leaf (anyone-can-spend) is non-standard
+        if (controlBlock.length < 66) {
+          return true;
+        }
         if (leafVersion !== 0xc2 && leafVersion !== 0xc4) {
           return true;
         }
@@ -733,6 +811,11 @@ export class Common {
             // witness script parsing will fail if this isn't really a taproot output
           }
         }
+      }
+
+      // HashCover: a P2MR leaf of version 0xc0, or a Taproot leaf with OP_CHECKSHRINCS*
+      if (this.isHashCoverSpend(vin)) {
+        flags |= TransactionFlags.hashcover;
       }
 
       // sighash flags

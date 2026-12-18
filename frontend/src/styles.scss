@@ -1451,3 +1451,9 @@ a {
 button {
   touch-action: manipulation;
 }
+
+// HashCover (OP_CHECKSHRINCS) label, beside the P2MR / PQC / ECC badges of SHRINCSnet
+.badge-hashcover {
+  color: #0b1a0a;
+  background-color: #9fd49a;
+}

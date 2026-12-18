@@ -14,11 +14,25 @@
  * - A hybrid signature is the signatures of its parts, weakest first (secp256k1, P-521, SHRINCS),
  *   then the sighash byte (mandatory in 0xc2, optional in 0xc4). Each part signs the sighash and the
  *   signature parts before it.
+ *
+ * HashCover (https://hashcover.org, BIP draft bip-checkshrincs), active on SHRINCSnet from height 1850:
+ * - OP_CHECKSHRINCS (0xd2), OP_CHECKSHRINCSVERIFY (0xd3) and OP_CHECKSHRINCSADD (0xd4) in BIP 342
+ *   tapscript (leaf version 0xc0), in Taproot script paths and in P2MR leaves.
+ * - P2MR leaves of version 0xc0 run as tapscript at every depth, a tree of a single leaf included.
+ * - Keys: x-only secp256k1 (32 bytes) with OP_CHECKSIG*, bare SHRINCS keys (48 bytes) with
+ *   OP_CHECKSHRINCS*. A SHRINCS signature's first byte fixes its size; one more byte is the sighash.
  */
 import type { ParsedTaproot } from '@app/shared/transaction.utils';
 
 export const P2MR_LEAF_PQC = 0xc2;
 export const P2MR_LEAF_ECC = 0xc4;
+/** BIP 342 tapscript; in P2MR, HashCover's leaf version */
+export const LEAF_TAPSCRIPT = 0xc0;
+/** the height from which SHRINCSnet enforces HashCover */
+export const HASHCOVER_ACTIVATION_HEIGHT = 1850;
+export const OP_CHECKSHRINCS = 0xd2;
+export const OP_CHECKSHRINCSVERIFY = 0xd3;
+export const OP_CHECKSHRINCSADD = 0xd4;
 export const P2MR_KEY_TYPE_SHRINCS = 0x01;
 export const P2MR_KEY_TYPE_HYBRID = 0x03;
 export const P2MR_KEY_TYPE_HYBRID_SECP256K1 = 0x07;
@@ -33,8 +47,9 @@ const SHRINCS_N = 16;
 const SHRINCS_WOTS_C_SIGNATURE_SIZE = 514;
 const SHRINCS_STATELESS_INDICATOR = 255;
 
-export type P2mrLeafType = 'pqc' | 'ecc' | 'unknown';
-export type P2mrKeyType = 'shrincs' | 'hybrid' | 'hybrid_secp256k1' | 'p521' | 'p521_secp256k1' | 'unknown';
+export type P2mrLeafType = 'pqc' | 'ecc' | 'hashcover' | 'unknown';
+/** shrincs_tapscript and secp256k1 are HashCover's tapscript keys (OP_CHECKSHRINCS*, OP_CHECKSIG*) */
+export type P2mrKeyType = 'shrincs' | 'hybrid' | 'hybrid_secp256k1' | 'p521' | 'p521_secp256k1' | 'shrincs_tapscript' | 'secp256k1' | 'unknown';
 
 export interface P2mrKey {
   type: P2mrKeyType;
@@ -81,14 +96,18 @@ export interface P2mrLeafKey {
 }
 
 export interface P2mrSpend {
+  /** 'p2tr' for a Taproot script path spend with OP_CHECKSHRINCS* (HashCover), else a P2MR spend */
+  outputType?: 'p2mr' | 'p2tr';
   leafVersion: number;
   leafType: P2mrLeafType;
   /** depth of the leaf in the script tree */
   depth: number;
   /** a tree of a single leaf is spendable by anyone */
   singleLeaf: boolean;
-  /** 'pk' for <KEY> OP_CHECKSIG, 'multi' for a CHECKSIGADD threshold, null for any other script */
-  template: 'pk' | 'multi' | null;
+  /** 'pk' for <KEY> OP_CHECKSIG, 'multi' for a CHECKSIGADD threshold, 'all' for a chain of
+   *  CHECK*VERIFY checks ending in a check (every key signs, e.g. a secp256k1 + SHRINCS hybrid),
+   *  null for any other script */
+  template: 'pk' | 'multi' | 'all' | null;
   threshold?: number;
   keys: P2mrLeafKey[];
 }
@@ -101,16 +120,32 @@ export function p2mrLeafType(leafVersion: number): P2mrLeafType {
   switch (leafVersion) {
     case P2MR_LEAF_PQC: return 'pqc';
     case P2MR_LEAF_ECC: return 'ecc';
+    case LEAF_TAPSCRIPT: return 'hashcover';
     default: return 'unknown';
   }
 }
 
 export function p2mrLeafLabel(leafVersion: number): string {
   switch (leafVersion) {
-    case P2MR_LEAF_PQC: return 'PQC';
-    case P2MR_LEAF_ECC: return 'ECC';
+    case P2MR_LEAF_PQC: return 'PQC, Delving design';
+    case P2MR_LEAF_ECC: return 'ECC, Delving design';
+    case LEAF_TAPSCRIPT: return 'HashCover tapscript';
     default: return 'unknown';
   }
+}
+
+/** Whether a script (hex) contains OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY or OP_CHECKSHRINCSADD. */
+export function usesCheckShrincs(scriptHex: string): boolean {
+  const ops = parseScript(scriptHex || '');
+  return !!ops && ops.some(op => op.data === undefined && op.opcode >= OP_CHECKSHRINCS && op.opcode <= OP_CHECKSHRINCSADD);
+}
+
+/** Whether a Taproot or P2MR input spends with HashCover: a P2MR leaf of version 0xc0, or a Taproot leaf with OP_CHECKSHRINCS*. */
+export function isHashCoverSpend(parsed: ParsedTaproot): boolean {
+  if (!parsed?.scriptPath || parsed.scriptPath.leafVersion !== LEAF_TAPSCRIPT) {
+    return false;
+  }
+  return parsed.p2mr ? true : usesCheckShrincs(parsed.scriptPath.script);
 }
 
 export function p2mrKeyLabel(type: P2mrKeyType): string {
@@ -120,6 +155,8 @@ export function p2mrKeyLabel(type: P2mrKeyType): string {
     case 'hybrid_secp256k1': return 'SHRINCS + P-521 + secp256k1';
     case 'p521': return 'P-521';
     case 'p521_secp256k1': return 'P-521 + secp256k1';
+    case 'shrincs_tapscript': return 'SHRINCS (OP_CHECKSHRINCS)';
+    case 'secp256k1': return 'secp256k1';
     default: return 'unknown key type';
   }
 }
@@ -297,6 +334,69 @@ export function decodeP2mrLeafScript(scriptHex: string, leafVersion: number): { 
   return null;
 }
 
+const OP_CHECKSIGVERIFY = 0xad;
+
+/** The key of a tapscript signature check: x-only secp256k1 for OP_CHECKSIG*, SHRINCS for OP_CHECKSHRINCS*. */
+function decodeTapscriptKey(hex: string, shrincs: boolean): P2mrKey {
+  const size = hex.length / 2;
+  if (shrincs && size === SHRINCS_PUBLIC_KEY_SIZE) {
+    return { type: 'shrincs_tapscript', hex, shrincs: hex };
+  }
+  if (!shrincs && size === SECP256K1_PUBLIC_KEY_SIZE) {
+    return { type: 'secp256k1', hex, secp256k1: hex };
+  }
+  return { type: 'unknown', hex };
+}
+
+/**
+ * Decode a HashCover tapscript leaf (BIP 342 with OP_CHECKSHRINCS*) that follows one of the templates
+ *   <KEY> CHECK                                                    (pk)
+ *   <KEY_1> CHECKVERIFY ... <KEY_n-1> CHECKVERIFY <KEY_n> CHECK    (all: every key signs)
+ *   <KEY_1> CHECK <KEY_2> CHECKADD ... <KEY_n> CHECKADD <k> OP_NUMEQUAL   (multi)
+ * where CHECK is OP_CHECKSIG or OP_CHECKSHRINCS (and likewise VERIFY and ADD), per key.
+ * Returns null for any other script.
+ */
+export function decodeHashCoverLeafScript(scriptHex: string): { template: 'pk' | 'multi' | 'all', threshold: number, keys: P2mrKey[] } | null {
+  const ops = parseScript(scriptHex || '');
+  if (!ops || ops.length < 2) {
+    return null;
+  }
+  const isOp = (op: ScriptOp, ...codes: number[]): boolean => op.data === undefined && codes.includes(op.opcode);
+  const keys: P2mrKey[] = [];
+  let i = 0;
+  // all: CHECK*VERIFY chain then a final CHECK
+  while (i + 1 < ops.length && ops[i].data !== undefined && isOp(ops[i + 1], OP_CHECKSIGVERIFY, OP_CHECKSHRINCSVERIFY)) {
+    keys.push(decodeTapscriptKey(ops[i].data, ops[i + 1].opcode === OP_CHECKSHRINCSVERIFY));
+    i += 2;
+  }
+  if (keys.length) {
+    if (i + 2 === ops.length && ops[i].data !== undefined && isOp(ops[i + 1], OP_CHECKSIG, OP_CHECKSHRINCS)) {
+      keys.push(decodeTapscriptKey(ops[i].data, ops[i + 1].opcode === OP_CHECKSHRINCS));
+      return { template: 'all', threshold: keys.length, keys };
+    }
+    return null;
+  }
+  // pk and multi
+  while (i + 1 < ops.length && ops[i].data !== undefined &&
+         isOp(ops[i + 1], ...(keys.length ? [OP_CHECKSIGADD, OP_CHECKSHRINCSADD] : [OP_CHECKSIG, OP_CHECKSHRINCS]))) {
+    keys.push(decodeTapscriptKey(ops[i].data, ops[i + 1].opcode === OP_CHECKSHRINCS || ops[i + 1].opcode === OP_CHECKSHRINCSADD));
+    i += 2;
+  }
+  if (!keys.length) {
+    return null;
+  }
+  if (i === ops.length) {
+    return keys.length === 1 ? { template: 'pk', threshold: 1, keys } : null;
+  }
+  if (i + 2 === ops.length && isOp(ops[i + 1], OP_NUMEQUAL)) {
+    const threshold = scriptNumber(ops[i]);
+    if (threshold !== null && threshold >= 1 && threshold <= keys.length) {
+      return { template: 'multi', threshold, keys };
+    }
+  }
+  return null;
+}
+
 /** The size in bytes of a SHRINCS signature whose first byte is `indicator`. */
 function shrincsSignatureSize(indicator: number): number {
   if (indicator === SHRINCS_STATELESS_INDICATOR) {
@@ -396,26 +496,56 @@ export function decodeP2mrSignature(hex: string, key: P2mrKey): P2mrSignature | 
         wellFormed: shrincs.kind !== 'malformed' && VALID_SIGHASH_BYTES.includes(lastByte),
       };
     }
+    case 'secp256k1': {
+      // BIP 340: 64 bytes (SIGHASH_DEFAULT) or 65 with a sighash byte
+      if (size === SECP256K1_SIGNATURE_SIZE) {
+        return { hex, size, sighash: 0, secp256k1: hex, wellFormed: true };
+      }
+      if (size === SECP256K1_SIGNATURE_SIZE + 1) {
+        return { hex, size, sighash: lastByte, secp256k1: hex.slice(0, -2), wellFormed: VALID_SIGHASH_BYTES.includes(lastByte) };
+      }
+      return { hex, size, sighash: null, wellFormed: false };
+    }
+    case 'shrincs_tapscript': {
+      // HashCover: the indicator byte fixes the size; one more byte is the sighash (not 0x00)
+      const indicator = parseInt(hex.slice(0, 2), 16);
+      const expected = Number.isNaN(indicator) ? -1 : shrincsSignatureSize(indicator);
+      if (size === expected) {
+        return { hex, size, sighash: 0, shrincs: decodeShrincsSignature(hex), wellFormed: true };
+      }
+      if (size === expected + 1) {
+        return { hex, size, sighash: lastByte, shrincs: decodeShrincsSignature(hex.slice(0, -2)), wellFormed: VALID_SIGHASH_BYTES.includes(lastByte) };
+      }
+      return { hex, size, sighash: null, shrincs: { kind: 'malformed', size }, wellFormed: false };
+    }
     default:
       return { hex, size, sighash: null, wellFormed: false };
   }
 }
 
 /** Decode a P2MR spend from its parsed witness: the leaf, its keys and the signature of each key. */
-export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
-  if (!parsed?.p2mr || !parsed.scriptPath) {
+export function decodeP2mrSpend(parsed: ParsedTaproot, height?: number): P2mrSpend | null {
+  if (!parsed?.scriptPath) {
+    return null;
+  }
+  // a Taproot script path spend is decoded only if it uses HashCover's opcodes
+  if (!parsed.p2mr && !isHashCoverSpend(parsed)) {
     return null;
   }
   const leafVersion = parsed.scriptPath.leafVersion;
+  const hashCover = leafVersion === LEAF_TAPSCRIPT;
+  const hashCoverActive = height === undefined || height === null || height >= HASHCOVER_ACTIVATION_HEIGHT;
   const spend: P2mrSpend = {
+    outputType: parsed.p2mr ? 'p2mr' : 'p2tr',
     leafVersion,
-    leafType: p2mrLeafType(leafVersion),
+    leafType: hashCover && !hashCoverActive && parsed.p2mr ? 'unknown' : p2mrLeafType(leafVersion),
     depth: parsed.scriptPath.merkleBranches.length,
-    singleLeaf: parsed.scriptPath.merkleBranches.length === 0,
+    // with HashCover, a P2MR tree of a single leaf of version 0xc0 runs its script
+    singleLeaf: !!parsed.p2mr && parsed.scriptPath.merkleBranches.length === 0 && !(hashCover && hashCoverActive),
     template: null,
     keys: [],
   };
-  const leaf = decodeP2mrLeafScript(parsed.scriptPath.script, leafVersion);
+  const leaf = hashCover ? decodeHashCoverLeafScript(parsed.scriptPath.script) : decodeP2mrLeafScript(parsed.scriptPath.script, leafVersion);
   if (leaf) {
     spend.template = leaf.template;
     spend.threshold = leaf.threshold;
@@ -431,6 +561,15 @@ export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
 
 /** A short name for a leaf script, for script tree views: e.g. "SHRINCS", "P-521", "2 of 3 SHRINCS". */
 export function p2mrLeafScriptLabel(scriptHex: string, leafVersion: number): string | null {
+  if (leafVersion === LEAF_TAPSCRIPT) {
+    const leaf = decodeHashCoverLeafScript(scriptHex);
+    if (!leaf) {
+      return usesCheckShrincs(scriptHex) ? 'HashCover script' : null;
+    }
+    const names = leaf.keys.map(k => k.type === 'shrincs_tapscript' ? 'SHRINCS' : k.type === 'secp256k1' ? 'secp256k1' : 'unknown key');
+    const label = leaf.template === 'multi' ? `${leaf.threshold} of ${leaf.keys.length} ${Array.from(new Set(names)).join(' / ')}` : names.join(' + ');
+    return leaf.keys.some(k => k.type === 'shrincs_tapscript') ? `HashCover ${label}` : label;
+  }
   const leaf = decodeP2mrLeafScript(scriptHex, leafVersion);
   if (!leaf) {
     return null;

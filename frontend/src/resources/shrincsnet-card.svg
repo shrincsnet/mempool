@@ -23,7 +23,7 @@
   <text x="72" y="398" font-family="JetBrains Mono" font-weight="600" font-size="25" fill="#f7931a">Every P2MR key type, decoded</text>
 
   <!-- facts -->
-  <text x="72" y="540" font-family="JetBrains Mono" font-size="20" fill="#9a948b">P2MR · SHRINCS · P-521 · secp256k1 · Tripwire</text>
+  <text x="72" y="540" font-family="JetBrains Mono" font-size="20" fill="#9a948b">P2MR · SHRINCS · P-521 · secp256k1 · HashCover</text>
   <text x="72" y="574" font-family="JetBrains Mono" font-size="20" fill="#e6e2dc">mempool.shrincsnet.com</text>
 
   <!-- Merkle tree: one PQC leaf revealed, path to root highlighted -->

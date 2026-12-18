@@ -291,7 +291,7 @@
                       </tr>
                       @if (vin.p2mrInfo) {
                         <tr>
-                          <td i18n="transactions-list.p2mr-spend">P2MR spend</td>
+                          <td>@if (vin.p2mrInfo.leafType === 'hashcover') { <span class="badge badge-hashcover">HashCover</span> } {{ vin.p2mrInfo.outputType === 'p2tr' ? 'Taproot spend' : 'P2MR spend' }}</td>
                           <td style="text-align: left; padding: 0px;">
                             <ng-container *ngTemplateOutlet="p2mrSpendInfo; context: { $implicit: vin.p2mrInfo }"></ng-container>
                           </td>
@@ -593,16 +593,37 @@
       <td i18n="transactions-list.taproot.script-depth">script depth</td>
       <td>{{ spend.depth }}</td>
     </tr>
+    <tr>
+      <td>proposal</td>
+      <td>
+        @switch (spend.leafType) {
+          @case ('hashcover') { <span class="badge badge-hashcover">HashCover</span> OP_CHECKSHRINCS in tapscript }
+          @case ('pqc') { <span class="badge badge-success">Delving</span> PQC leaf version }
+          @case ('ecc') { <span class="badge badge-warning">Delving</span> ECC leaf version }
+          @default { none (undefined leaf version) }
+        }
+      </td>
+    </tr>
     @if (spend.singleLeaf) {
       <tr>
         <td i18n="transactions-list.p2mr.script-tree">script tree</td>
         <td class="text-danger" i18n="transactions-list.p2mr.single-leaf">single leaf, anyone can spend</td>
+      </tr>
+    } @else if (spend.outputType === 'p2mr' && spend.depth === 0) {
+      <tr>
+        <td>script tree</td>
+        <td>single leaf (runs its script: HashCover, BIP 360 0.13.0)</td>
       </tr>
     }
     @if (spend.template === 'multi') {
       <tr>
         <td i18n="transactions-list.p2mr.threshold">threshold</td>
         <td>{{ spend.threshold }} of {{ spend.keys.length }}</td>
+      </tr>
+    } @else if (spend.template === 'all') {
+      <tr>
+        <td>template</td>
+        <td>all {{ spend.keys.length }} keys sign{{ spend.keys.length > 1 ? ' (hybrid script)' : '' }}</td>
       </tr>
     } @else if (!spend.template && spend.leafType !== 'unknown') {
       <tr>
