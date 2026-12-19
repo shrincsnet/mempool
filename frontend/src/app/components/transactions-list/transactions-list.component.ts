@@ -321,7 +321,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
 
           // process signature data
           if (tx.vin.length && !tx.vin[0].is_coinbase) {
-            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin));
+            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin, tx.status?.block_height));
             tx['_sigmap'] = tx['_sigs'].reduce((map, sigs, vindex) => {
               sigs.forEach(sig => {
                 map[sig.signature] = { sig, vindex };

@@ -27,6 +27,9 @@
 @if (isP2mr) {
   <span class="badge badge-success mr-1" i18n-ngbTooltip="tx-features.tag.p2mr-tooltip" ngbTooltip="This transaction uses Pay-to-Merkle-Root (BIP 360) outputs" placement="bottom">P2MR</span>
 }
+@if (p521Tapscript) {
+  <span class="badge badge-hashcover mr-1" ngbTooltip="Tapscript contains a 66-byte key followed by OP_CHECKSIG, OP_CHECKSIGVERIFY or OP_CHECKSIGADD">P-521 tapscript</span>
+}
 @if (hashCover) {
   <span class="badge badge-hashcover mr-1" ngbTooltip="HashCover: an input is spent through a P2MR tapscript leaf (0xc0) or a Taproot leaf with OP_CHECKSHRINCS, SHRINCS signatures in tapscript" placement="bottom">HashCover</span>
 }

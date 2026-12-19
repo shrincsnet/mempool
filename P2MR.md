@@ -50,6 +50,15 @@ P2MR leaves of version `0xc0`, which run tapscript at every depth. The explorer 
 - **Standardness.** From height 1850, P2MR `0xc0` spends are standard, with tapscript's 80-byte
   stack items, or 5778 bytes when the script contains `OP_CHECKSHRINCS*` (SHRINCSnet's relay policy).
 
+## P-521 in tapscript
+
+[bitcoin-dev#120](https://github.com/shrincsnet/bitcoin-dev/pull/120) proposes P-521 checks
+from block 7,000. In Taproot and P2MR `0xc0` scripts, the explorer detects a 66-byte push followed
+by `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` or `OP_CHECKSIGADD`. The spend panel decodes packed keys
+and 132-byte signatures with an optional hash type, including scripts with multiple checks.
+The badge and block filter identify a script pattern, including in the mempool. They cannot establish execution.
+The stack item policy limit is 133 bytes for this pattern, or 5,778 with `OP_CHECKSHRINCS*`.
+
 ## What it does not do
 
 - It does not verify signatures. It reads their encoding only.

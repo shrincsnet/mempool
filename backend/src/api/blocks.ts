@@ -1380,7 +1380,8 @@ class Blocks {
       }
     }
 
-    let height = blockHeight;
+    // Classification depends on the rules in force at this block's height.
+    const height = blockHeight ?? chainTips.getOrphanedBlock(hash)?.height ?? (await bitcoinApi.$getBlock(hash)).height;
     let summary: BlockSummary;
     let summaryVersion = 0;
     if (cpfpSummary && !Common.isLiquid()) {
@@ -1407,18 +1408,8 @@ class Blocks {
       summaryVersion = cpfpSummary.version;
     } else {
       const txs = (await bitcoinApi.$getTxsForBlock(hash, true)).map(tx => transactionUtils.extendTransaction(tx));
-      summary = this.summarizeBlockTransactions(hash, height || 0, txs);
+      summary = this.summarizeBlockTransactions(hash, height, txs);
       summaryVersion = 1;
-    }
-    if (height == null) {
-      // If the block is orphaned, use the height from the chaintips cache
-      const orphanedBlock = chainTips.getOrphanedBlock(hash);
-      if (orphanedBlock) {
-        height = orphanedBlock.height;
-      } else {
-        const block = await bitcoinApi.$getBlock(hash);
-        height = block.height;
-      }
     }
 
     // Index the response if needed
