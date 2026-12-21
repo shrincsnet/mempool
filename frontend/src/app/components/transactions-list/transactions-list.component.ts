@@ -321,7 +321,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
 
           // process signature data
           if (tx.vin.length && !tx.vin[0].is_coinbase) {
-            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin));
+            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin, tx.status?.block_height));
             tx['_sigmap'] = tx['_sigs'].reduce((map, sigs, vindex) => {
               sigs.forEach(sig => {
                 map[sig.signature] = { sig, vindex };
@@ -341,13 +341,18 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
           // Pay-to-Merkle-Root spends: the witness is shown like a taproot script path spend
           if (vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
             vin.taprootInfo = parseP2mr(vin.witness);
-            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo);
+            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo, tx.status?.block_height);
             if (vin.witness?.some(w => w.length > 1000)) {
               tx.largeInput = true;
             }
           }
           if (vin.prevout?.scriptpubkey_type === 'v1_p2tr') {
             vin.taprootInfo = parseTaproot(vin.witness);
+            // HashStone: a Taproot script path spend with OP_CHECKSHRINCS* gets the same spend panel
+            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo, tx.status?.block_height);
+            if (vin.p2mrInfo && vin.witness?.some(w => w.length > 1000)) {
+              tx.largeInput = true;
+            }
             if (this.stateService.network !== 'liquid' && this.stateService.network !== 'liquidtestnet') {
               if (vin.taprootInfo?.scriptPath?.script.includes('0063036f7264')) {
                 vin.isInscription = true;

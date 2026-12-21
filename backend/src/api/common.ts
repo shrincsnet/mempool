@@ -19,12 +19,29 @@ const MAX_P2SH_SIGOPS = 15;
 const MAX_STANDARD_P2WSH_STACK_ITEMS = 100;
 const MAX_STANDARD_P2WSH_STACK_ITEM_SIZE = 80;
 const MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE = 80;
+// HashStone (bip-checkshrincs) on SHRINCSnet: active from this height; tapscripts with OP_CHECKSHRINCS*
+// may have standard stack items of up to 5778 bytes (a stateless SHRINCS signature and its sighash byte)
+const CHECKSHRINCS_ACTIVATION_HEIGHT = 1850;
+const P521_ACTIVATION_HEIGHT = 6990;
+const P521_SIGNATURE_SIZE = 132;
+const SHRINCS_STATELESS_SIGNATURE_SIZE = 5777;
 const MAX_STANDARD_P2WSH_SCRIPT_SIZE = 3600;
 const MAX_STANDARD_SCRIPTSIG_SIZE = 1650;
 const DUST_RELAY_TX_FEE = 3;
 const MAX_OP_RETURN_RELAY = 83;
 const DEFAULT_PERMIT_BAREMULTISIG = true;
 const MAX_TX_LEGACY_SIGOPS = 2_500 * 4; // witness-adjusted sigops
+
+/** Size before the optional sighash byte, matching shrincs::SignatureSize in the node. */
+function shrincsSignatureSize(indicator: number): number {
+  if (indicator === 0xff) {
+    return SHRINCS_STATELESS_SIGNATURE_SIZE;
+  }
+  const depth = 255 - indicator;
+  const indexSize = Math.ceil(Math.min(depth, 64) / 8);
+  // Indicator, randomizer, leaf index, WOTS+C signature and authentication path.
+  return 1 + 16 + indexSize + 514 + depth * 16;
+}
 
 export class Common {
   static nativeAssetId = config.MEMPOOL.NETWORK === 'liquidtestnet' ?
@@ -186,6 +203,92 @@ export class Common {
     return flags;
   }
 
+  /** Parse pushes so that bytes inside a key or other data cannot count as opcodes. */
+  static tapscriptFeatures(scriptHex: string): { shrincs: boolean, p521: boolean, bareP521: boolean } {
+    const ops = bitcoinjs.script.decompile(Buffer.from(scriptHex, 'hex')) || [];
+    const shrincs = ops.some(op => typeof op === 'number' && op >= 0xd2 && op <= 0xd4);
+    const p521 = ops.some((op, i) => {
+      const key = ops[i - 1];
+      return typeof op === 'number' && [0xac, 0xad, 0xba].includes(op) && typeof key !== 'number' && key?.length === 66;
+    });
+    const bareP521 = p521 && ops.length === 2 && ops[1] === 0xac && typeof ops[0] !== 'number' && !(ops[0][0] & 0x7e);
+    return { shrincs, p521, bareP521 };
+  }
+
+  static tapscriptStackLimit(script: string, height?: number): number {
+    const { shrincs, p521 } = this.tapscriptFeatures(script);
+    if (shrincs && (height == null || height >= CHECKSHRINCS_ACTIVATION_HEIGHT)) {
+      return SHRINCS_STATELESS_SIGNATURE_SIZE + 1;
+    }
+    if (p521 && (height == null || height >= P521_ACTIVATION_HEIGHT)) {
+      return P521_SIGNATURE_SIZE + 1;
+    }
+    return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+  }
+
+  /** The leaf version and script of a Taproot or P2MR script path spend, or null. */
+  static scriptPath(witness: string[]): { leafVersion: number, script: string, scriptIndex: number } | null {
+    if (!witness || witness.length < 2) {
+      return null;
+    }
+    const hasAnnex = witness[witness.length - 1].startsWith('50');
+    const scriptIndex = witness.length - (hasAnnex ? 3 : 2);
+    const controlBlock = witness[scriptIndex + 1];
+    if (scriptIndex < 0 || !controlBlock) {
+      return null;
+    }
+    return {
+      leafVersion: parseInt(controlBlock.slice(0, 2), 16) & 0xfe,
+      script: witness[scriptIndex],
+      scriptIndex,
+    };
+  }
+
+  static setTapscriptFlags(flags: bigint, vin: IEsploraApi.Vin, height?: number): bigint {
+    const type = vin.prevout?.scriptpubkey_type;
+    if (type !== 'v2_p2mr' && type !== 'v1_p2tr') {
+      return flags;
+    }
+    const path = this.scriptPath(vin.witness);
+    if (path?.leafVersion !== 0xc0) {
+      return flags;
+    }
+    const { shrincs, p521, bareP521 } = this.tapscriptFeatures(path.script);
+    if (type === 'v2_p2mr' || shrincs) {
+      flags |= TransactionFlags.hashcover;
+    }
+    const checkP521 = p521 && (height == null || height >= P521_ACTIVATION_HEIGHT);
+    const checkShrincs = shrincs && (height == null || height >= CHECKSHRINCS_ACTIVATION_HEIGHT);
+    if (!checkP521 && !checkShrincs) {
+      return flags;
+    }
+    if (checkP521) {
+      flags |= TransactionFlags.p521_tapscript;
+      if (bareP521) {
+        flags |= TransactionFlags.hashstone_p521;
+      }
+    }
+    // As for BIP 340, identify probable signatures in the initial stack.
+    for (let i = 0; i < path.scriptIndex; i++) {
+      const item = vin.witness[i];
+      const size = item.length / 2;
+      let expected: number;
+      if (checkP521 && (size === P521_SIGNATURE_SIZE || size === P521_SIGNATURE_SIZE + 1)) {
+        expected = P521_SIGNATURE_SIZE;
+      } else if (checkShrincs && size >= 548) {
+        expected = shrincsSignatureSize(parseInt(item.slice(0, 2), 16));
+      } else {
+        continue;
+      }
+      if (size === expected) {
+        flags |= TransactionFlags.sighash_default;
+      } else if (size === expected + 1 && ['01', '02', '03', '81', '82', '83'].includes(item.slice(-2))) {
+        flags |= this.setSighashFlags(flags, item);
+      }
+    }
+    return flags;
+  }
+
   /**
    * Sighash flags of a Pay-to-Merkle-Root spend
    *  - ECC leaf version (0xc4): 132-byte P-521 signatures (SIGHASH_DEFAULT), or 133 bytes with a sighash byte;
@@ -212,6 +315,13 @@ export class Common {
         }
       } else if (leafVersion === 0xc2 && w.length >= 549 * 2) {
         flags |= this.setSighashFlags(flags, w);
+      } else if (leafVersion === 0xc0) {
+        // HashStone tapscript: BIP 340 signatures (64/65 bytes) as in Taproot
+        if (w.length === 64 * 2) {
+          flags |= TransactionFlags.sighash_default;
+        } else if (w.length === 65 * 2) {
+          flags |= this.setSighashFlags(flags, w);
+        }
       }
     }
     return flags;
@@ -311,9 +421,9 @@ export class Common {
               return false;
             }
           }
-          // remaining witness items (except for the script) must be within MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit
-          if (vin.witness.slice(0, vin.witness.length - (hasAnnex ? 3 : 2)).some(v => v.length > 160)) {
-            return false;
+          const limit = this.tapscriptStackLimit(vin.witness[vin.witness.length - 2], height ?? tx.status?.block_height);
+          if (vin.witness.slice(0, -2).some(v => v.length > limit * 2)) {
+            return true;
           }
         }
       }
@@ -325,11 +435,23 @@ export class Common {
           return true;
         }
         const controlBlock = vin.witness[vin.witness.length - 1] || '';
-        // an empty control block, or one of a tree of a single leaf (anyone-can-spend), is non-standard
-        if (vin.witness.length < 2 || controlBlock.length < 66) {
+        if (vin.witness.length < 2 || !controlBlock.length) {
           return true;
         }
         const leafVersion = parseInt(controlBlock.slice(0, 2), 16) & 0xfe;
+        // HashStone: leaves of version 0xc0 run tapscript at every depth.
+        if (leafVersion === 0xc0 && (height === undefined || height === null || height >= CHECKSHRINCS_ACTIVATION_HEIGHT)) {
+          const script = vin.witness[vin.witness.length - 2] || '';
+          const limit = this.tapscriptStackLimit(script, height ?? tx.status?.block_height);
+          if (vin.witness.slice(0, -2).some(v => v.length > limit * 2)) {
+            return true;
+          }
+          continue;
+        }
+        // a tree of a single leaf (anyone-can-spend) is non-standard
+        if (controlBlock.length < 66) {
+          return true;
+        }
         if (leafVersion !== 0xc2 && leafVersion !== 0xc4) {
           return true;
         }
@@ -734,6 +856,8 @@ export class Common {
           }
         }
       }
+
+      flags = this.setTapscriptFlags(flags, vin, height ?? tx.status?.block_height);
 
       // sighash flags
       if (vin.prevout?.scriptpubkey_type === 'v1_p2tr') {

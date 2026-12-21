@@ -19,7 +19,7 @@ permissions:
 jobs:
   test-images:
     # Always run on tag pushes and all pull requests
-    runs-on: mempool-ci
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     name: Test built Docker images
     steps:

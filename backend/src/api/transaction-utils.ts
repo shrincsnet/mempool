@@ -50,11 +50,27 @@ class TransactionUtils {
    * @asyncUnsafe
    */
   public async $getTransactionExtended(txId: string, addPrevouts = false, lazyPrevouts = false, forceCore = false, addMempoolData = false): Promise<TransactionExtended> {
-    let transaction: IEsploraApi.Transaction;
-    if (forceCore === true) {
-      transaction  = await bitcoinCoreApi.$getRawTransaction(txId, false, addPrevouts, lazyPrevouts);
-    } else {
-      transaction  = await bitcoinApi.$getRawTransaction(txId, false, addPrevouts, lazyPrevouts);
+    const api = forceCore ? bitcoinCoreApi : bitcoinApi;
+    const transaction = await api.$getRawTransaction(txId, false, addPrevouts, lazyPrevouts);
+
+    // Core's lightweight mempool and recent-block fetches omit the spent output type.
+    if (addMempoolData && !addPrevouts && !Common.isLiquid()) {
+      for (const vin of transaction.vin) {
+        if (vin.prevout || vin.witness?.length < 3) {
+          continue;
+        }
+        const path = Common.scriptPath(vin.witness);
+        if (path?.leafVersion !== 0xc0 || !Common.tapscriptFeatures(path.script).p521) {
+          continue;
+        }
+        try {
+          const parent = await api.$getRawTransaction(vin.txid);
+          vin.prevout = parent.vout[vin.vout];
+          this.addInnerScriptsToVin(vin);
+        } catch (error) {
+          logger.debug(`Could not load P-521 prevout ${vin.txid}:${vin.vout}: ${error}`);
+        }
+      }
     }
 
     if (Common.isLiquid()) {
@@ -341,6 +357,9 @@ class TransactionUtils {
           b.push('OP_CSV');
         } else if (op === 0xba) {
           b.push('OP_CHECKSIGADD');
+        } else if (op >= 0xd2 && op <= 0xd4) {
+          // HashStone (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
+          b.push(['OP_CHECKSHRINCS', 'OP_CHECKSHRINCSVERIFY', 'OP_CHECKSHRINCSADD'][op - 0xd2]);
         } else {
           const opcode = bitcoinjs.script.toASM([ op ]);
           if (opcode && op < 0xfd) {
