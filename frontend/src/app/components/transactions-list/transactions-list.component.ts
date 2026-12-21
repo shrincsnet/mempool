@@ -321,7 +321,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
 
           // process signature data
           if (tx.vin.length && !tx.vin[0].is_coinbase) {
-            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin));
+            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin, tx.status?.block_height));
             tx['_sigmap'] = tx['_sigs'].reduce((map, sigs, vindex) => {
               sigs.forEach(sig => {
                 map[sig.signature] = { sig, vindex };
@@ -348,7 +348,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
           }
           if (vin.prevout?.scriptpubkey_type === 'v1_p2tr') {
             vin.taprootInfo = parseTaproot(vin.witness);
-            // HashCover: a Taproot script path spend with OP_CHECKSHRINCS* gets the same spend panel
+            // HashStone: a Taproot script path spend with OP_CHECKSHRINCS* gets the same spend panel
             vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo, tx.status?.block_height);
             if (vin.p2mrInfo && vin.witness?.some(w => w.length > 1000)) {
               tx.largeInput = true;

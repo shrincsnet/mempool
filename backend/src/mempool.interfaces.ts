@@ -257,7 +257,8 @@ export const TransactionFlags = {
   v2:                                                          0b00001000n,
   v3:                                                          0b00010000n,
   nonstandard:                                                 0b00100000n,
-  hashcover:                                                   0b01000000n, // HashCover: P2MR leaf 0xc0 or Taproot OP_CHECKSHRINCS*
+  hashcover:                                                   0b01000000n, // HashStone: P2MR leaf 0xc0 or Taproot OP_CHECKSHRINCS*
+  p521_tapscript:                                             0b10000000n,
   // address types
   p2pk:                                               0b00000001_00000000n,
   p2ms:                                               0b00000010_00000000n,
@@ -271,6 +272,8 @@ export const TransactionFlags = {
   cpfp_parent:                               0b00000001_00000000_00000000n,
   cpfp_child:                                0b00000010_00000000_00000000n,
   replacement:                               0b00000100_00000000_00000000n,
+  // Single-key P-521 tapscript
+  hashstone_p521:                            0b00010000_00000000_00000000n,
   // data
   op_return:                        0b00000001_00000000_00000000_00000000n,
   fake_pubkey:                      0b00000010_00000000_00000000_00000000n,

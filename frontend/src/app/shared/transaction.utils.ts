@@ -6,7 +6,10 @@ import { StateService } from '@app/services/state.service';
 import { hash, Hash } from '@app/shared/sha256';
 import { AddressType, AddressTypeInfo, detectAddressType } from '@app/shared/address-utils';
 import * as secp256k1 from '@noble/secp256k1';
-import { parseP2mr, decodeP2mrSpend, isHashCoverSpend, usesCheckShrincs, P2MR_LEAF_PQC, P2MR_LEAF_ECC, LEAF_TAPSCRIPT, HASHCOVER_ACTIVATION_HEIGHT } from '@app/shared/p2mr.utils';
+import {
+  parseP2mr, decodeP2mrSpend, probableTapscriptSignatures, scriptPathFeatures, tapscriptStackLimit,
+  P2MR_LEAF_PQC, P2MR_LEAF_ECC, LEAF_TAPSCRIPT, CHECKSHRINCS_ACTIVATION_HEIGHT,
+} from '@app/shared/p2mr.utils';
 
 // Bitcoin Core default policy settings
 const MAX_STANDARD_TX_WEIGHT = 400_000;
@@ -16,7 +19,6 @@ const MIN_STANDARD_TX_NONWITNESS_SIZE = 65;
 const MAX_P2SH_SIGOPS = 15;
 const MAX_STANDARD_P2WSH_STACK_ITEMS = 100;
 const MAX_STANDARD_P2WSH_STACK_ITEM_SIZE = 80;
-const MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE = 80;
 const MAX_STANDARD_P2WSH_SCRIPT_SIZE = 3600;
 const MAX_STANDARD_SCRIPTSIG_SIZE = 1650;
 const DUST_RELAY_TX_FEE = 3;
@@ -54,34 +56,6 @@ export function countScriptSigops(script: string, isRawScript: boolean = false, 
   }
 
   return witness ? sigops : (sigops * 4);
-}
-
-export function setSchnorrSighashFlags(flags: bigint, witness: string[]): bigint {
-  // no witness items
-  if (!witness?.length) {
-    return flags;
-  }
-  const taprootInfo = parseTaproot(witness);
-  if (taprootInfo.keyPath) {
-    // keypath spend, signature is the only witness item
-    if (witness[0].length === 130) {
-      flags |= setSighashFlags(flags, witness[0]);
-    } else {
-      flags |= TransactionFlags.sighash_default;
-    }
-  } else {
-    // scriptpath spend, all initial stack items could be signatures
-    const stack = taprootInfo.stack;
-    for (const w of stack) {
-      // handle probable signatures
-      if (w.length === 130) {
-        flags |= setSighashFlags(flags, w);
-      } else if (w.length === 128) {
-        flags |= TransactionFlags.sighash_default;
-      }
-    }
-  }
-  return flags;
 }
 
 export function isDERSig(w: string): boolean {
@@ -247,15 +221,16 @@ export function extractDERSignaturesASM(script_asm: string): SigInfo[] {
   return signatures;
 }
 
-/**
- * Signatures of a Pay-to-Merkle-Root spend: P-521 or P-521 + secp256k1 signatures in the ECC leaf
- * version, SHRINCS or hybrid signatures (which always end in a sighash byte) in the PQC leaf version
- */
-export function extractP2mrSignatures(witness: string[], taproot = false): SigInfo[] {
-  // taproot: a Taproot script path spend with OP_CHECKSHRINCS* (HashCover); decodeP2mrSpend ignores other ones
-  const spend = decodeP2mrSpend(taproot ? parseTaproot(witness || []) : parseP2mr(witness || []));
+function extractScriptSignatures(parsed: ParsedTaproot, height?: number, features = scriptPathFeatures(parsed, height)): SigInfo[] {
+  const spend = decodeP2mrSpend(parsed, height, features);
+  if (!spend) {
+    return parsed.p2mr ? [] : extractSchnorrSignatures(parsed.stack);
+  }
+  const candidates = spend.leafVersion === LEAF_TAPSCRIPT && !spend.template && spend.leafType !== 'unknown'
+    ? probableTapscriptSignatures(parsed.stack, features)
+    : spend.keys.map(item => item.signature);
   const signatures: SigInfo[] = [];
-  for (const { signature } of (spend?.keys || [])) {
+  for (const signature of candidates) {
     if (signature && signature.wellFormed && signature.sighash !== null) {
       signatures.push({
         signature: signature.hex,
@@ -266,8 +241,33 @@ export function extractP2mrSignatures(witness: string[], taproot = false): SigIn
   return signatures;
 }
 
-export function setP2mrSighashFlags(flags: bigint, witness: string[]): bigint {
-  for (const sig of extractP2mrSignatures(witness)) {
+/** Taproot and P2MR share tapscript checks, but only Taproot has a key path. */
+function getWitnessFlags(parsed: ParsedTaproot, height?: number): bigint {
+  let flags = parsed.annex ? TransactionFlags.annex : 0n;
+  if (parsed.keyPath) {
+    if (!parsed.stack.length) {
+      return flags;
+    }
+    const signature = parsed.stack[0];
+    return signature.length === 130 ? setSighashFlags(flags, signature) : flags | TransactionFlags.sighash_default;
+  }
+
+  const features = scriptPathFeatures(parsed, height);
+  if (features.hashStone) {
+    flags |= TransactionFlags.hashcover;
+  }
+  if (features.p521) {
+    flags |= TransactionFlags.p521_tapscript;
+  }
+  if (features.bareP521) {
+    flags |= TransactionFlags.hashstone_p521;
+  }
+
+  let signatures = parsed.p2mr || features.p521 || features.shrincs ? extractScriptSignatures(parsed, height, features) : [];
+  if (!parsed.p2mr && !signatures.length) {
+    signatures = extractSchnorrSignatures(parsed.stack);
+  }
+  for (const sig of signatures) {
     if (sig.sighash === SighashFlag.DEFAULT) {
       flags |= TransactionFlags.sighash_default;
     } else {
@@ -301,7 +301,7 @@ export function extractSchnorrSignatures(witnesses: string[]): SigInfo[] {
   return signatures;
 }
 
-export function processInputSignatures(vin: Vin): SigInfo[] {
+export function processInputSignatures(vin: Vin, height?: number): SigInfo[] {
   const addressType = vin.prevout?.scriptpubkey_type as AddressType;
   let signatures: SigInfo[] = [];
   switch(addressType) {
@@ -323,13 +323,11 @@ export function processInputSignatures(vin: Vin): SigInfo[] {
     case 'v0_p2wsh':
       signatures = extractDERSignaturesWitness(vin.witness || []);
       break;
-    case 'v1_p2tr': {
-      const taprootInfo = parseTaproot(vin.witness);
-      // HashCover: SHRINCS and secp256k1 signatures of a leaf with OP_CHECKSHRINCS*
-      signatures = isHashCoverSpend(taprootInfo) ? extractP2mrSignatures(vin.witness, true) : extractSchnorrSignatures(taprootInfo.stack);
-    } break;
+    case 'v1_p2tr':
+      signatures = extractScriptSignatures(parseTaproot(vin.witness), height);
+      break;
     case 'v2_p2mr':
-      signatures = extractP2mrSignatures(vin.witness);
+      signatures = extractScriptSignatures(parseP2mr(vin.witness), height);
       break;
     default:
       // non-signed input types?
@@ -442,11 +440,11 @@ export function fillUnsignedInput(vin: Vin): { missingSigs: number, bytes: numbe
       }
       break;
     case 'v2_p2mr':
-      signatures = extractP2mrSignatures(vin.witness);
+      signatures = extractScriptSignatures(parseP2mr(vin.witness));
       break;
     case 'v1_p2tr': {
       const taprootInfo = parseTaproot(vin.witness);
-      signatures = extractSchnorrSignatures(taprootInfo.stack);
+      signatures = extractScriptSignatures(taprootInfo);
       if (taprootInfo.scriptPath) {
         if (/^OP_PUSHBYTES_32 [a-fA-F0-9]{64} OP_CHECKSIG$/.test(vin.inner_witnessscript_asm)) {
           if (!signatures.length) {
@@ -583,13 +581,13 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
             return false;
           }
         }
-        // remaining witness items (except for the script) must be within MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit
-        if (taprootInfo.stack.some(v => v.length > 160)) {
-          return false;
+        const limit = tapscriptStackLimit(taprootInfo.scriptPath.script, height ?? tx.status?.block_height);
+        if (taprootInfo.stack.some(v => v.length > limit * 2)) {
+          return true;
         }
       }
     }
-    // Pay-to-Merkle-Root (BIP 360) with the PQC (0xc2) and ECC (0xc4) leaf versions, and HashCover's
+    // Pay-to-Merkle-Root (BIP 360) with the PQC (0xc2) and ECC (0xc4) leaf versions, and HashStone's
     // tapscript leaves (0xc0) from its activation height
     if (vin.prevout?.scriptpubkey_type === 'v2_p2mr' && vin.witness?.length) {
       const p2mrInfo = parseP2mr(vin.witness);
@@ -601,10 +599,9 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
         return true;
       }
       const leafVersion = p2mrInfo.scriptPath.leafVersion;
-      const hashCover = leafVersion === LEAF_TAPSCRIPT && (height === undefined || height === null || height >= HASHCOVER_ACTIVATION_HEIGHT);
-      if (hashCover) {
-        // tapscript items are limited to 80 bytes, or 5778 if the script uses OP_CHECKSHRINCS* (a SHRINCSnet policy)
-        const limit = usesCheckShrincs(p2mrInfo.scriptPath.script) ? 5778 : MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+      const hashStone = leafVersion === LEAF_TAPSCRIPT && (height === undefined || height === null || height >= CHECKSHRINCS_ACTIVATION_HEIGHT);
+      if (hashStone) {
+        const limit = tapscriptStackLimit(p2mrInfo.scriptPath.script, height ?? tx.status?.block_height);
         if (p2mrInfo.stack.some(v => v.length > limit * 2)) {
           return true;
         }
@@ -912,46 +909,18 @@ export function getTransactionFlags(tx: Transaction, cpfpInfo?: CpfpInfo, replac
       case 'p2sh': flags |= TransactionFlags.p2sh; break;
       case 'v0_p2wpkh': flags |= TransactionFlags.p2wpkh; break;
       case 'v0_p2wsh': flags |= TransactionFlags.p2wsh; break;
-      case 'v1_p2tr': {
-        flags |= TransactionFlags.p2tr;
-        // every valid taproot input has at least one witness item, however transactions
-        // created before taproot activation don't need to have any witness data
-        // (see https://mempool.space/tx/b10c007c60e14f9d087e0291d4d0c7869697c6681d979c6639dbd960792b4d41)
-        if (vin.witness?.length) {
-          const taprootInfo = parseTaproot(vin.witness);
-          if (taprootInfo.scriptPath) {
-            // the script itself is the second-to-last witness item, not counting the annex
-            const asm = vin.inner_witnessscript_asm;
-            // inscriptions smuggle data within an 'OP_0 OP_IF ... OP_ENDIF' envelope
-            if (asm?.includes('OP_0 OP_IF')) {
-              flags |= TransactionFlags.inscription;
-            }
-          }
-          if (taprootInfo.annex) {
-            flags |= TransactionFlags.annex;
-          }
-        }
-      } break;
-      case 'v2_p2mr': {
-        flags |= TransactionFlags.p2mr;
-        if (vin.witness?.length && parseP2mr(vin.witness).annex) {
-          flags |= TransactionFlags.annex;
-        }
-        if (vin.witness?.length >= 2 && isHashCoverSpend(parseP2mr(vin.witness))) {
-          flags |= TransactionFlags.hashcover;
-        }
-      } break;
-    }
-    // HashCover: a Taproot script path spend with OP_CHECKSHRINCS*
-    if (vin.prevout?.scriptpubkey_type === 'v1_p2tr' && vin.witness?.length >= 2 && isHashCoverSpend(parseTaproot(vin.witness))) {
-      flags |= TransactionFlags.hashcover;
+      case 'v1_p2tr': flags |= TransactionFlags.p2tr; break;
+      case 'v2_p2mr': flags |= TransactionFlags.p2mr; break;
     }
 
-    // sighash flags
-    if (vin.prevout?.scriptpubkey_type === 'v1_p2tr') {
-      flags |= setSchnorrSighashFlags(flags, vin.witness);
-    } else if (vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
-      flags |= setP2mrSighashFlags(flags, vin.witness);
+    // Parse the witness once for the script path, annex and sighash flags.
+    if (vin.prevout?.scriptpubkey_type === 'v1_p2tr' || vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
+      const parsed = vin.prevout.scriptpubkey_type === 'v1_p2tr' ? parseTaproot(vin.witness) : parseP2mr(vin.witness);
+      flags |= getWitnessFlags(parsed, height ?? tx.status?.block_height);
+      // Inscriptions use an OP_0 OP_IF ... OP_ENDIF envelope in a Taproot script path.
+      if (!parsed.p2mr && parsed.scriptPath && vin.inner_witnessscript_asm?.includes('OP_0 OP_IF')) {
+        flags |= TransactionFlags.inscription;
+      }
     } else if (vin.witness) {
       flags |= setSegwitSighashFlags(flags, vin.witness);
     } else if (vin.scriptsig?.length) {
@@ -2548,7 +2517,7 @@ const opcodes = {
   184: 'OP_NOP9',
   185: 'OP_NOP10',
   186: 'OP_CHECKSIGADD',
-  // HashCover (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
+  // HashStone (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
   210: 'OP_CHECKSHRINCS',
   211: 'OP_CHECKSHRINCSVERIFY',
   212: 'OP_CHECKSHRINCSADD',
