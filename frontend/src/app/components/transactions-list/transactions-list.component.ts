@@ -16,7 +16,7 @@ import { Inscription } from '@app/shared/ord/inscription.utils';
 import { Etching, Runestone } from '@app/shared/ord/rune.utils';
 import { ADDRESS_SIMILARITY_THRESHOLD, AddressMatch, AddressSimilarity, AddressType, AddressTypeInfo, checkedCompareAddressStrings, detectAddressType } from '@app/shared/address-utils';
 import { processInputSignatures, Sighash, SigInfo, SighashLabels, parseTaproot } from '@app/shared/transaction.utils';
-import { parseP2mr, decodeP2mrSpend, p2mrLeafLabel, p2mrKeyLabel, p2mrSignatureScheme, p2mrSighashName } from '@app/shared/p2mr.utils';
+import { parseP2mr, decodeP2mrSpend, p2mrLeafLabel, p2mrKeyLabel, p2mrSignatureScheme, p2mrSighashName, signatureCheckWeight } from '@app/shared/p2mr.utils';
 import { ActivatedRoute } from '@angular/router';
 import { SighashFlag } from '@app/shared/transaction.utils';
 
@@ -81,6 +81,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
   p2mrKeyLabel = p2mrKeyLabel;
   p2mrSignatureScheme = p2mrSignatureScheme;
   p2mrSighashName = p2mrSighashName;
+  signatureCheckWeight = signatureCheckWeight;
 
   signaturesPreference: SignaturesMode = null;
   signaturesOverride: SignaturesMode = null;
@@ -321,7 +322,7 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
 
           // process signature data
           if (tx.vin.length && !tx.vin[0].is_coinbase) {
-            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin, tx.status?.block_height));
+            tx['_sigs'] = tx.vin.map(vin => processInputSignatures(vin));
             tx['_sigmap'] = tx['_sigs'].reduce((map, sigs, vindex) => {
               sigs.forEach(sig => {
                 map[sig.signature] = { sig, vindex };
@@ -341,15 +342,15 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
           // Pay-to-Merkle-Root spends: the witness is shown like a taproot script path spend
           if (vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
             vin.taprootInfo = parseP2mr(vin.witness);
-            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo, tx.status?.block_height);
+            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo);
             if (vin.witness?.some(w => w.length > 1000)) {
               tx.largeInput = true;
             }
           }
           if (vin.prevout?.scriptpubkey_type === 'v1_p2tr') {
             vin.taprootInfo = parseTaproot(vin.witness);
-            // HashStone: a Taproot script path spend with OP_CHECKSHRINCS* gets the same spend panel
-            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo, tx.status?.block_height);
+            // Hashstone: a Taproot script path spend of leaf version 0xc2 gets the same spend panel
+            vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo);
             if (vin.p2mrInfo && vin.witness?.some(w => w.length > 1000)) {
               tx.largeInput = true;
             }

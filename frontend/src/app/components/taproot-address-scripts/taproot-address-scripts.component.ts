@@ -314,7 +314,7 @@ export class TaprootAddressScriptsComponent implements OnChanges {
         node.tooltip = [
           { label: 'TapLeaf Hash', content: node.name.slice(0, 10) + '…' + node.name.slice(-10) },
           { label: 'Depth', content: (depth - depthOffset).toString() },
-          { label: 'Leaf Version', content: node.value.leafVersion.toString(16) + (this.isP2mr ? ` (${p2mrLeafLabel(node.value.leafVersion)})` : '') },
+          { label: 'Leaf Version', content: node.value.leafVersion.toString(16) + (this.isP2mr || node.value.leafVersion !== 0xc0 ? ` (${p2mrLeafLabel(node.value.leafVersion)})` : '') },
         ];
 
       } else if (node.special === 'internalKey') {

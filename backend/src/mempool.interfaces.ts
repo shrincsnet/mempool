@@ -257,8 +257,8 @@ export const TransactionFlags = {
   v2:                                                          0b00001000n,
   v3:                                                          0b00010000n,
   nonstandard:                                                 0b00100000n,
-  hashcover:                                                   0b01000000n, // HashStone: P2MR leaf 0xc0 or Taproot OP_CHECKSHRINCS*
-  p521_tapscript:                                             0b10000000n,
+  hashstone:                                                   0b01000000n, // Hashstone: spends a leaf of version 0xc2 (Taproot or P2MR)
+  shrincs:                                                     0b10000000n, // Hashstone: a 0xc2 leaf checks a SHRINCS key (48 bytes)
   // address types
   p2pk:                                               0b00000001_00000000n,
   p2ms:                                               0b00000010_00000000n,
@@ -272,8 +272,8 @@ export const TransactionFlags = {
   cpfp_parent:                               0b00000001_00000000_00000000n,
   cpfp_child:                                0b00000010_00000000_00000000n,
   replacement:                               0b00000100_00000000_00000000n,
-  // Single-key P-521 tapscript
-  hashstone_p521:                            0b00010000_00000000_00000000n,
+  // Hashstone: a 0xc2 leaf checks a P-521 key (66 bytes)
+  p521:                                      0b00010000_00000000_00000000n,
   // data
   op_return:                        0b00000001_00000000_00000000_00000000n,
   fake_pubkey:                      0b00000010_00000000_00000000_00000000n,

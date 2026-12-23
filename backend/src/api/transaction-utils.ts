@@ -53,14 +53,15 @@ class TransactionUtils {
     const api = forceCore ? bitcoinCoreApi : bitcoinApi;
     const transaction = await api.$getRawTransaction(txId, false, addPrevouts, lazyPrevouts);
 
-    // Core's lightweight mempool and recent-block fetches omit the spent output type.
+    // Core's lightweight mempool and recent-block fetches omit the spent output type, which the
+    // Hashstone classification of leaf version 0xc2 spends (Taproot or P2MR) needs.
     if (addMempoolData && !addPrevouts && !Common.isLiquid()) {
       for (const vin of transaction.vin) {
         if (vin.prevout || vin.witness?.length < 3) {
           continue;
         }
         const path = Common.scriptPath(vin.witness);
-        if (path?.leafVersion !== 0xc0 || !Common.tapscriptFeatures(path.script).p521) {
+        if (path?.leafVersion !== 0xc2) {
           continue;
         }
         try {
@@ -68,7 +69,7 @@ class TransactionUtils {
           vin.prevout = parent.vout[vin.vout];
           this.addInnerScriptsToVin(vin);
         } catch (error) {
-          logger.debug(`Could not load P-521 prevout ${vin.txid}:${vin.vout}: ${error}`);
+          logger.debug(`Could not load the prevout of a leaf version 0xc2 spend ${vin.txid}:${vin.vout}: ${error}`);
         }
       }
     }
@@ -357,9 +358,6 @@ class TransactionUtils {
           b.push('OP_CSV');
         } else if (op === 0xba) {
           b.push('OP_CHECKSIGADD');
-        } else if (op >= 0xd2 && op <= 0xd4) {
-          // HashStone (bip-checkshrincs), redefined from OP_SUCCESS210-212 in tapscript
-          b.push(['OP_CHECKSHRINCS', 'OP_CHECKSHRINCSVERIFY', 'OP_CHECKSHRINCSADD'][op - 0xd2]);
         } else {
           const opcode = bitcoinjs.script.toASM([ op ]);
           if (opcode && op < 0xfd) {
