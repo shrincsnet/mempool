@@ -3,7 +3,7 @@ import { ScriptInfo } from '@app/shared/script.utils';
 import { Vin, Vout } from '@interfaces/electrs.interface';
 import { BECH32_CHARS_LW, BASE58_CHARS, HEX_CHARS } from '@app/shared/regex.utils';
 import { parseTaproot } from './transaction.utils';
-import { parseP2mr, p2mrLeafScriptLabel, tapscriptFeatures } from './p2mr.utils';
+import { parseP2mr, p2mrLeafScriptLabel, LEAF_TAPSCRIPT, LEAF_TAPSCRIPT_C2 } from './p2mr.utils';
 
 export type AddressType = 'fee'
   | 'empty'
@@ -181,12 +181,14 @@ export class AddressTypeInfo {
         }
         const taprootInfo = v.taprootInfo;
         if (taprootInfo.scriptPath) {
-          if (taprootInfo.scriptPath.leafVersion === 0xc0 && v.inner_witnessscript_asm) {
+          const leafVersion = taprootInfo.scriptPath.leafVersion;
+          if ((leafVersion === LEAF_TAPSCRIPT || leafVersion === LEAF_TAPSCRIPT_C2) && v.inner_witnessscript_asm) {
             this.tapscript = true;
             const script = new ScriptInfo('inner_witnessscript', taprootInfo.scriptPath.script, v.inner_witnessscript_asm, v.witness, taprootInfo, vinIds?.[i]);
-            const { shrincs, p521 } = tapscriptFeatures(taprootInfo.scriptPath.script);
-            if (!script.template && (shrincs || p521)) {
-              script.template = { type: 'p2mr', label: p2mrLeafScriptLabel(taprootInfo.scriptPath.script, 0xc0) || 'tapscript' };
+            // Hashstone leaves (0xc2) are labelled by the schemes of their keys
+            const label = p2mrLeafScriptLabel(taprootInfo.scriptPath.script, leafVersion);
+            if (label) {
+              script.template = { type: 'p2mr', label };
             }
             this.processScript(script);
           } else if (this.network === 'liquid' || this.network === 'liquidtestnet' && taprootInfo.scriptPath.leafVersion === 0xbe) {

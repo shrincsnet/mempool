@@ -10,7 +10,7 @@ import { StateService } from '@app/services/state.service';
 export class SeoService {
   network = '';
   baseTitle = 'SHRINCSnet';
-  baseDescription = 'Explorer of SHRINCSnet, the Bitcoin post-quantum signet test network: Pay-to-Merkle-Root outputs with SHRINCS, P-521 and secp256k1 hybrid keys.';
+  baseDescription = 'Explorer of SHRINCSnet, the Bitcoin post-quantum signet test network: Hashstone, with Pay-to-Merkle-Root outputs and tapscript leaf version 0xc2 for SHRINCS, P-521 and secp256k1 keys.';
   baseDomain = 'mempool.space';
 
   canonicalLink: HTMLLinkElement = document.getElementById('canonical') as HTMLLinkElement;
