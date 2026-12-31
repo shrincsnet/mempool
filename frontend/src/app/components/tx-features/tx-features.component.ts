@@ -26,8 +26,11 @@ export class TxFeaturesComponent implements OnChanges {
   isTaproot: boolean;
   // Pay-to-Merkle-Root (BIP 360) inputs or outputs
   isP2mr: boolean;
-  // Hashstone: an input spends a leaf of version 0xc2 (Taproot or P2MR), which checks SHRINCS or P-521 keys
+  // Waystone (witness v3) inputs or outputs
+  isWaystone: boolean;
+  // Hashstone: an input spends a leaf of version 0xc2 (Taproot or P2MR)
   hashstone: boolean;
+  // a Hashstone or Wayscript leaf that an input spends checks SHRINCS or P-521 keys
   shrincs: boolean;
   p521: boolean;
 
@@ -50,9 +53,11 @@ export class TxFeaturesComponent implements OnChanges {
     this.isRbfTransaction = this.tx.vin.some((v) => v.sequence < 0xfffffffe);
     this.isTaproot = this.tx.vin.some((v) => v.prevout && v.prevout.scriptpubkey_type === 'v1_p2tr');
     const spends = this.tx.vin
-      .filter(v => v.witness?.length >= 2 && ['v2_p2mr', 'v1_p2tr'].includes(v.prevout?.scriptpubkey_type))
-      .map(v => v.prevout.scriptpubkey_type === 'v2_p2mr' ? parseP2mr(v.witness) : parseTaproot(v.witness));
-    this.isP2mr = spends.some(s => s.p2mr) || this.tx.vout.some((v) => v.scriptpubkey_type === 'v2_p2mr');
+      .filter(v => v.witness?.length >= 2 && ['v3_waystone', 'v2_p2mr', 'v1_p2tr'].includes(v.prevout?.scriptpubkey_type))
+      .map(v => v.prevout.scriptpubkey_type === 'v1_p2tr' ? parseTaproot(v.witness)
+        : parseP2mr(v.witness, v.prevout.scriptpubkey_type === 'v3_waystone'));
+    this.isWaystone = spends.some(s => s.waystone) || this.tx.vout.some((v) => v.scriptpubkey_type === 'v3_waystone');
+    this.isP2mr = spends.some(s => s.p2mr && !s.waystone) || this.tx.vout.some((v) => v.scriptpubkey_type === 'v2_p2mr');
     const features = spends.map(s => scriptPathFeatures(s));
     this.hashstone = features.some(f => f.hashstone);
     this.shrincs = features.some(f => f.shrincs);

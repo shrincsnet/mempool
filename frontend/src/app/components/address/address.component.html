@@ -76,7 +76,9 @@
     <ng-container *ngIf="(addressTypeInfo?.tapscript && addressTypeInfo?.scripts?.size > 0) || taprootPsbtExpanded"> 
       <br>
       <div class="title-tx">
-        @if (addressTypeInfo?.p2mr) {
+        @if (addressTypeInfo?.waystone) {
+          <h2 class="text-left">Waystone Script Tree</h2>
+        } @else if (addressTypeInfo?.p2mr) {
           <h2 class="text-left" i18n="address.p2mr-script-tree">P2MR Script Tree</h2>
         } @else {
           <h2 class="text-left" i18n="address.taproot-tree">Taproot Tree</h2>

@@ -184,7 +184,7 @@
                                 </span>
                               </ng-container>
                               @if (windex === vin.taprootInfo?.controlBlockIndex) {
-                                <span class="control-block" [ngbTooltip]="vin.taprootInfo?.p2mr ? 'P2MR control block' : 'taproot control block'" (click)="toggleTaprootControlBlock(vindex)">
+                                <span class="control-block" [ngbTooltip]="vin.taprootInfo?.waystone ? 'Waystone control block' : vin.taprootInfo?.p2mr ? 'P2MR control block' : 'taproot control block'" (click)="toggleTaprootControlBlock(vindex)">
                                   <fa-icon [icon]="['fas', 'code-fork']" [fixedWidth]="true" [rotate]="180"></fa-icon>
                                 </span>
                                 <ng-container *ngTemplateOutlet="taprootControlBlock; context: { $implicit: vin.taprootInfo?.scriptPath, controlBlock: witness, truncate: !showFullWitness[vindex][windex] }"></ng-container>
@@ -245,7 +245,9 @@
                       </tr>
                       @if (vin.taprootInfo?.scriptPath && showTaprootControlBlock[vindex]) {
                         <tr>
-                          @if (vin.taprootInfo?.p2mr) {
+                          @if (vin.taprootInfo?.waystone) {
+                            <td>Waystone control block</td>
+                          } @else if (vin.taprootInfo?.p2mr) {
                             <td i18n="transactions-list.p2mr-control-block">P2MR control block</td>
                           } @else {
                             <td i18n="transactions-list.p2tr-control-block">P2TR control block</td>
@@ -271,6 +273,8 @@
                         } @else {
                           @if (vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
                             <td i18n="transactions-list.p2mr-leaf-script">P2MR leaf script</td>
+                          } @else if (vin.prevout?.scriptpubkey_type === 'v3_waystone') {
+                            <td>Waystone leaf script</td>
                           } @else {
                             <td *ngIf="vin.prevout && vin.prevout.scriptpubkey_type == 'v1_p2tr'; else p2wsh" i18n="transactions-list.p2tr-tapscript">P2TR tapscript</td>
                             <ng-template #p2wsh>
@@ -291,7 +295,7 @@
                       </tr>
                       @if (vin.p2mrInfo) {
                         <tr>
-                          <td>@if (vin.p2mrInfo.leafType === 'hashstone') { <span class="badge badge-hashstone">Hashstone</span> } {{ vin.p2mrInfo.outputType === 'p2tr' ? 'Taproot spend' : 'P2MR spend' }}</td>
+                          <td>@if (vin.p2mrInfo.leafType === 'hashstone') { <span class="badge badge-hashstone">Hashstone</span> } {{ vin.p2mrInfo.outputType === 'p2tr' ? 'Taproot spend' : vin.p2mrInfo.outputType === 'waystone' ? 'Waystone spend' : 'P2MR spend' }}</td>
                           <td style="text-align: left; padding: 0px;">
                             <ng-container *ngTemplateOutlet="p2mrSpendInfo; context: { $implicit: vin.p2mrInfo }"></ng-container>
                           </td>
@@ -587,11 +591,11 @@
     <tr></tr>
     <tr>
       <td i18n="transactions-list.taproot.leaf-version">leaf version</td>
-      <td [class.text-danger]="spend.leafType === 'unknown'">{{ spend.leafVersion | decimal2hex:1 }} ({{ p2mrLeafLabel(spend.leafVersion) }})</td>
+      <td [class.text-danger]="spend.leafType === 'unknown'">{{ spend.leafVersion | decimal2hex:1 }} ({{ p2mrLeafLabel(spend.leafVersion, spend.outputType === 'waystone') }})</td>
     </tr>
     <tr>
       <td i18n="transactions-list.taproot.script-depth">script depth</td>
-      <td>{{ spend.depth }}{{ spend.outputType === 'p2mr' && spend.depth === 0 ? ' (a tree of a single leaf)' : '' }}</td>
+      <td>{{ spend.depth }}{{ spend.outputType !== 'p2tr' && spend.depth === 0 ? ' (a tree of a single leaf)' : '' }}</td>
     </tr>
     @if (spend.leafType === 'unknown') {
       <tr>
@@ -629,7 +633,7 @@
       @for (item of spend.keys; track $index) {
         <tr>
           <td>{{ spend.keys.length > 1 ? 'key ' + ($index + 1) : 'key' }}</td>
-          <td [class.text-danger]="item.key.type === 'unknown'">{{ p2mrKeyLabel(item.key.type) }} ({{ item.key.hex.length / 2 }} bytes)</td>
+          <td [class.text-danger]="item.key.type === 'unknown'">{{ item.key.label || p2mrKeyLabel(item.key.type) }} ({{ item.key.hex.length / 2 }} bytes)</td>
         </tr>
         <tr>
           <td>{{ spend.keys.length > 1 ? 'key data ' + ($index + 1) : 'key data' }}</td>

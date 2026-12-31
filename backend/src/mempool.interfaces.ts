@@ -258,7 +258,7 @@ export const TransactionFlags = {
   v3:                                                          0b00010000n,
   nonstandard:                                                 0b00100000n,
   hashstone:                                                   0b01000000n, // Hashstone: spends a leaf of version 0xc2 (Taproot or P2MR)
-  shrincs:                                                     0b10000000n, // Hashstone: a 0xc2 leaf checks a SHRINCS key (48 bytes)
+  shrincs:                                                     0b10000000n, // a Hashstone or Wayscript leaf checks a SHRINCS key
   // address types
   p2pk:                                               0b00000001_00000000n,
   p2ms:                                               0b00000010_00000000n,
@@ -272,8 +272,10 @@ export const TransactionFlags = {
   cpfp_parent:                               0b00000001_00000000_00000000n,
   cpfp_child:                                0b00000010_00000000_00000000n,
   replacement:                               0b00000100_00000000_00000000n,
-  // Hashstone: a 0xc2 leaf checks a P-521 key (66 bytes)
+  // a Hashstone or Wayscript leaf checks a P-521 key
   p521:                                      0b00010000_00000000_00000000n,
+  // Waystone (witness v3) inputs or outputs
+  waystone:                                  0b00100000_00000000_00000000n,
   // data
   op_return:                        0b00000001_00000000_00000000_00000000n,
   fake_pubkey:                      0b00000010_00000000_00000000_00000000n,

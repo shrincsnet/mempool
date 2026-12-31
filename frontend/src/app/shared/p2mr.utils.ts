@@ -17,6 +17,17 @@
  *   and one more byte is the hash type, as for BIP 340.
  * - Policy: stack items of up to 80 bytes in 0xc0 leaves and 5778 bytes in 0xc2 leaves; any other leaf
  *   version, an annex, an empty control block or an OP_SUCCESSx opcode is non-standard.
+ *
+ * And Waystone (BitcoinWaystone/bips, pull requests 1 to 3), which SHRINCSnet runs in witness version 3
+ * (shrincsnet/bitcoin-dev, branch waystone-hashstone):
+ *
+ * - OP_3 <32-byte Merkle root>. The witness is as in P2MR, but the whole first byte of the control block
+ *   is the leaf version.
+ * - Leaf version 0xc2 is Wayscript, the only one defined. A key is a key type byte and then the keys of
+ *   its schemes, one per bit: 0x01 BIP 340 secp256k1, 0x02 P-521 Schnorr (BIP-Schnorr-secp521r1, not
+ *   Hashstone's), 0x40 SHRINCS. A signature is theirs in that order, then a mandatory hash type byte.
+ * - A signature costs 50 (secp256k1), 131 (P-521) and its size (SHRINCS) of a budget of the witness size.
+ * - Policy: stack items of up to 5973 bytes, and no annex, other leaf version or OP_SUCCESSx.
  */
 import type { ParsedTaproot } from '@app/shared/transaction.utils';
 
@@ -51,14 +62,25 @@ const OP_CHECKSIGVERIFY = 0xad;
 const OP_CHECKSIGADD = 0xba;
 const OP_NUMEQUAL = 0x9c;
 
-export type P2mrLeafType = 'tapscript' | 'hashstone' | 'unknown';
-/** The scheme a key selects: in leaf version 0xc0 only secp256k1 is defined. */
-export type P2mrKeyType = 'secp256k1' | 'shrincs' | 'p521' | 'unknown';
+/** Wayscript, in Waystone outputs */
+export const LEAF_WAYSCRIPT = 0xc2;
+export const MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE = 5973;
+export const WAYSCRIPT_P521_SIGNATURE_SIZE = 131;
+const WAYSCRIPT_KEY_SECP256K1 = 0x01;
+const WAYSCRIPT_KEY_P521 = 0x02;
+const WAYSCRIPT_KEY_SHRINCS = 0x40;
+
+export type P2mrLeafType = 'tapscript' | 'hashstone' | 'wayscript' | 'unknown';
+/** The scheme a key selects: in leaf version 0xc0 only secp256k1 is defined. Wayscript keys of several schemes are 'hybrid'. */
+export type P2mrKeyType = 'secp256k1' | 'shrincs' | 'p521' | 'hybrid' | 'unknown';
 
 export interface P2mrKey {
   type: P2mrKeyType;
   /** the key as pushed in the script */
   hex: string;
+  /** Wayscript: the key type byte, and a name for it */
+  keyType?: number;
+  label?: string;
 }
 
 export interface ShrincsSignatureInfo {
@@ -79,12 +101,14 @@ export interface P2mrSignature {
   sighash: number | null;
   /** the 64-byte BIP 340 secp256k1 signature, if any */
   secp256k1?: string;
-  /** the 132-byte P-521 Schnorr signature, if any */
+  /** the P-521 Schnorr signature, if any: 132 bytes in Hashstone, 131 in Wayscript */
   p521?: string;
   /** the SHRINCS signature, if any */
   shrincs?: ShrincsSignatureInfo;
   /** whether the encoding is what the consensus rules expect for the key */
   wellFormed: boolean;
+  /** Wayscript: what it takes from the signature budget */
+  weight?: number;
 }
 
 export interface P2mrLeafKey {
@@ -102,7 +126,7 @@ export interface TapscriptKeyChecks {
 }
 
 export interface P2mrSpend {
-  outputType: 'p2mr' | 'p2tr';
+  outputType: 'p2mr' | 'p2tr' | 'waystone';
   leafVersion: number;
   leafType: P2mrLeafType;
   /** depth of the leaf in the script tree */
@@ -114,7 +138,7 @@ export interface P2mrSpend {
   keys: P2mrLeafKey[];
   /** the keys checked by OP_CHECKSIG* anywhere in the script, by scheme */
   checks: TapscriptKeyChecks;
-  /** the validation weight budget of the input (witness size + 50), and what its signatures use, if known */
+  /** the validation weight budget of the input (witness size + 50, or the witness size in Waystone), and what its signatures use, if known */
   validationWeight?: { budget: number, used?: number };
 }
 
@@ -130,7 +154,10 @@ export function p2mrLeafType(leafVersion: number): P2mrLeafType {
   }
 }
 
-export function p2mrLeafLabel(leafVersion: number): string {
+export function p2mrLeafLabel(leafVersion: number, waystone = false): string {
+  if (waystone) {
+    return leafVersion === LEAF_WAYSCRIPT ? 'Wayscript' : 'undefined leaf version';
+  }
   switch (leafVersion) {
     case LEAF_TAPSCRIPT: return 'tapscript';
     case LEAF_TAPSCRIPT_C2: return 'Hashstone tapscript';
@@ -143,6 +170,7 @@ export function p2mrKeyLabel(type: P2mrKeyType): string {
     case 'secp256k1': return 'secp256k1 (BIP 340)';
     case 'shrincs': return 'SHRINCS';
     case 'p521': return 'P-521 Schnorr';
+    case 'hybrid': return 'hybrid';
     default: return 'unknown key type';
   }
 }
@@ -162,8 +190,79 @@ export function tapscriptKeyType(hex: string, leafVersion: number): P2mrKeyType 
   return 'unknown';
 }
 
+/** Read a Wayscript key: a key type byte and the keys of its schemes. */
+export function decodeWayscriptKey(hex: string): P2mrKey {
+  const keyType = parseInt((hex || '').slice(0, 2), 16);
+  const byte = `key type 0x${(keyType || 0).toString(16).padStart(2, '0')}`;
+  const names: string[] = [];
+  let size = 1;
+  if (keyType & WAYSCRIPT_KEY_SECP256K1) {
+    names.push('secp256k1');
+    size += SECP256K1_PUBLIC_KEY_SIZE;
+  }
+  if (keyType & WAYSCRIPT_KEY_P521) {
+    names.push('P-521');
+    size += P521_PUBLIC_KEY_SIZE;
+  }
+  if (keyType & WAYSCRIPT_KEY_SHRINCS) {
+    names.push('SHRINCS');
+    size += SHRINCS_PUBLIC_KEY_SIZE;
+  }
+  if (Number.isNaN(keyType)) {
+    return { type: 'unknown', hex, label: 'empty key' };
+  }
+  if (!names.length || keyType & ~(WAYSCRIPT_KEY_SECP256K1 | WAYSCRIPT_KEY_P521 | WAYSCRIPT_KEY_SHRINCS)) {
+    return { type: 'unknown', hex, keyType, label: `unknown ${byte}` };
+  }
+  if (hex.length / 2 !== size) {
+    return { type: 'unknown', hex, keyType, label: `invalid size for ${byte}` };
+  }
+  const type = names.length > 1 ? 'hybrid' : names[0] === 'P-521' ? 'p521' : names[0] === 'SHRINCS' ? 'shrincs' : 'secp256k1';
+  return { type, hex, keyType, label: `${names.length > 1 ? 'hybrid ' : ''}${names.join(' + ')}, ${byte}` };
+}
+
+/** Decode a witness item as a signature for a Wayscript key. An empty item is "no signature". */
+export function decodeWayscriptSignature(hex: string, key: P2mrKey): P2mrSignature | null {
+  if (!hex) {
+    return null;
+  }
+  const size = hex.length / 2;
+  const signature: P2mrSignature = { hex, size, sighash: null, wellFormed: false, weight: 0 };
+  if (key.type === 'unknown') {
+    return signature;
+  }
+  let offset = 0;
+  const take = (bytes: number): string => {
+    const part = hex.slice(offset * 2, (offset + bytes) * 2);
+    offset += bytes;
+    return part;
+  };
+  if (key.keyType & WAYSCRIPT_KEY_SECP256K1) {
+    signature.secp256k1 = take(SECP256K1_SIGNATURE_SIZE);
+    signature.weight += VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+  }
+  if (key.keyType & WAYSCRIPT_KEY_P521) {
+    signature.p521 = take(WAYSCRIPT_P521_SIGNATURE_SIZE);
+    signature.weight += WAYSCRIPT_P521_SIGNATURE_SIZE;
+  }
+  if (key.keyType & WAYSCRIPT_KEY_SHRINCS) {
+    signature.weight += size - 1 - offset;
+    signature.shrincs = decodeShrincsSignature(take(Math.max(0, size - 1 - offset)));
+  }
+  if (offset !== size - 1 || signature.shrincs?.kind === 'malformed') {
+    // not a signature for this key
+    return { hex, size, sighash: null, wellFormed: false, weight: signature.weight, ...(signature.shrincs ? { shrincs: signature.shrincs } : {}) };
+  }
+  signature.sighash = parseInt(hex.slice(-2), 16);
+  signature.wellFormed = VALID_SIGHASH_BYTES.includes(signature.sighash);
+  return signature;
+}
+
 /** The policy limit on the size of stack items of a script path spend, or null for a non-standard leaf version. */
-export function tapscriptStackLimit(leafVersion: number): number | null {
+export function tapscriptStackLimit(leafVersion: number, waystone = false): number | null {
+  if (waystone) {
+    return leafVersion === LEAF_WAYSCRIPT ? MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE : null;
+  }
   switch (leafVersion) {
     case LEAF_TAPSCRIPT: return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
     case LEAF_TAPSCRIPT_C2: return MAX_STANDARD_TAPSCRIPT_C2_STACK_ITEM_SIZE;
@@ -254,12 +353,23 @@ function parseScript(hex: string): ScriptOp[] | null {
 }
 
 /** The keys pushed right before OP_CHECKSIG, OP_CHECKSIGVERIFY or OP_CHECKSIGADD, counted by scheme. */
-export function tapscriptKeyChecks(scriptHex: string, leafVersion: number): TapscriptKeyChecks {
+export function tapscriptKeyChecks(scriptHex: string, leafVersion: number, waystone = false): TapscriptKeyChecks {
   const checks: TapscriptKeyChecks = { secp256k1: 0, shrincs: 0, p521: 0, other: 0 };
   const ops = parseScript(scriptHex || '') || [];
   ops.forEach((op, i) => {
     const key = ops[i - 1]?.data;
     if (op.data !== undefined || ![OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_CHECKSIGADD].includes(op.opcode) || key === undefined) {
+      return;
+    }
+    if (waystone) {
+      const { type, keyType } = decodeWayscriptKey(key);
+      if (type === 'unknown') {
+        checks.other++;
+      } else {
+        checks.secp256k1 += keyType & WAYSCRIPT_KEY_SECP256K1 ? 1 : 0;
+        checks.p521 += keyType & WAYSCRIPT_KEY_P521 ? 1 : 0;
+        checks.shrincs += keyType & WAYSCRIPT_KEY_SHRINCS ? 1 : 0;
+      }
       return;
     }
     const type = tapscriptKeyType(key, leafVersion);
@@ -268,24 +378,26 @@ export function tapscriptKeyChecks(scriptHex: string, leafVersion: number): Taps
   return checks;
 }
 
-/** Hashstone features of a script path spend: a leaf of version 0xc2, and whether it checks SHRINCS or P-521 keys. */
+/** Features of a script path spend: a Hashstone leaf, and whether it or a Wayscript leaf checks SHRINCS or P-521 keys. */
 export function scriptPathFeatures(parsed: ParsedTaproot): { hashstone: boolean, shrincs: boolean, p521: boolean } {
   const path = parsed?.scriptPath;
   if (path?.leafVersion !== LEAF_TAPSCRIPT_C2) {
     return { hashstone: false, shrincs: false, p521: false };
   }
-  const checks = tapscriptKeyChecks(path.script, path.leafVersion);
-  return { hashstone: true, shrincs: checks.shrincs > 0, p521: checks.p521 > 0 };
+  const checks = tapscriptKeyChecks(path.script, path.leafVersion, parsed.waystone);
+  return { hashstone: !parsed.waystone, shrincs: checks.shrincs > 0, p521: checks.p521 > 0 };
 }
 
 /**
  * Parse out the parts of a P2MR witness, in the shape of a taproot script path spend so that the
- * views of taproot witnesses can show it. There is no internal key and no parity.
+ * views of taproot witnesses can show it. There is no internal key and no parity. With `waystone` it
+ * is a Waystone witness, where the whole first byte of the control block is the leaf version.
  */
-export function parseP2mr(witness: string[]): ParsedTaproot {
+export function parseP2mr(witness: string[], waystone = false): ParsedTaproot {
   const parsed: ParsedTaproot = {
     keyPath: false,
     p2mr: true,
+    waystone,
     stack: [],
   };
   if (!witness || witness.length < 2) {
@@ -303,13 +415,14 @@ export function parseP2mr(witness: string[]): ParsedTaproot {
   const leafVersionByte = parseInt(parsed.controlBlock.slice(0, 2), 16) || 0;
   parsed.scriptPath = {
     script: witness[parsed.scriptIndex],
-    leafVersion: leafVersionByte & 0xfe,
-    // the lowest bit of the control byte is always set
-    parity: leafVersionByte & 0x01,
+    leafVersion: waystone ? leafVersionByte : leafVersionByte & 0xfe,
+    // the lowest bit of a P2MR control byte is always set
+    parity: waystone ? 0 : leafVersionByte & 0x01,
     internalKey: '',
     isNUMS: false,
     merkleBranches: [],
     p2mr: true,
+    waystone,
   };
   for (let i = 2; (i + 64) <= parsed.controlBlock.length; i += 64) {
     parsed.scriptPath.merkleBranches.push(parsed.controlBlock.slice(i, i + 64));
@@ -339,16 +452,17 @@ function scriptNumber(op: ScriptOp): number | null {
  *   <KEY> OP_CHECKSIG                                                         (pk)
  *   <KEY_1> OP_CHECKSIGVERIFY ... <KEY_n-1> OP_CHECKSIGVERIFY <KEY_n> OP_CHECKSIG   (all: every key signs)
  *   <KEY_1> OP_CHECKSIG <KEY_2> OP_CHECKSIGADD ... <KEY_n> OP_CHECKSIGADD <k> OP_NUMEQUAL   (multi)
- * where in leaf version 0xc2 each key is secp256k1, SHRINCS or P-521 by its size.
+ * where in leaf version 0xc2 each key is secp256k1, SHRINCS or P-521 by its size, or in Wayscript by
+ * its key type byte.
  * Returns null for any other script.
  */
-export function decodeTapscriptLeaf(scriptHex: string, leafVersion: number): { template: 'pk' | 'multi' | 'all', threshold: number, keys: P2mrKey[] } | null {
+export function decodeTapscriptLeaf(scriptHex: string, leafVersion: number, waystone = false): { template: 'pk' | 'multi' | 'all', threshold: number, keys: P2mrKey[] } | null {
   const ops = parseScript(scriptHex || '');
   if (!ops || ops.length < 2) {
     return null;
   }
   const isOp = (op: ScriptOp, code: number): boolean => op.data === undefined && op.opcode === code;
-  const key = (hex: string): P2mrKey => ({ type: tapscriptKeyType(hex, leafVersion), hex });
+  const key = (hex: string): P2mrKey => waystone ? decodeWayscriptKey(hex) : { type: tapscriptKeyType(hex, leafVersion), hex };
   const keys: P2mrKey[] = [];
   let i = 0;
   // all: a CHECKSIGVERIFY chain, then a final CHECKSIG
@@ -463,6 +577,9 @@ export function signatureCheckWeight(signature: P2mrSignature | null | undefined
   if (!signature) {
     return 0;
   }
+  if (signature.weight !== undefined) {
+    return signature.weight;
+  }
   switch (keyType) {
     case 'shrincs':
       // charged by the indicator byte, before verification
@@ -492,6 +609,15 @@ export function probableTapscriptSignatures(stack: string[], { p521, shrincs }: 
   });
 }
 
+/** The same for a Wayscript leaf: the items that have the encoding of a signature for one of its keys. */
+export function probableWayscriptSignatures(stack: string[], scriptHex: string): (P2mrSignature | null)[] {
+  const ops = parseScript(scriptHex || '') || [];
+  const keys = ops
+    .filter((op, i) => op.data !== undefined && ops[i + 1]?.data === undefined && [OP_CHECKSIG, OP_CHECKSIGVERIFY, OP_CHECKSIGADD].includes(ops[i + 1]?.opcode))
+    .map(op => decodeWayscriptKey(op.data));
+  return stack.map(hex => keys.map(key => decodeWayscriptSignature(hex, key)).find(signature => signature?.wellFormed) || null);
+}
+
 function compactSizeLength(n: number): number {
   return n < 0xfd ? 1 : n <= 0xffff ? 3 : n <= 0xffffffff ? 5 : 9;
 }
@@ -506,8 +632,8 @@ function witnessSize(parsed: ParsedTaproot): number {
 }
 
 /**
- * Decode a script path spend: the leaf, its keys and the signature of each key. Every P2MR spend gets
- * one; a Taproot spend only for a Hashstone leaf (0xc2).
+ * Decode a script path spend: the leaf, its keys and the signature of each key. Every P2MR
+ * and Waystone spend gets one; a Taproot spend only for a Hashstone leaf (0xc2).
  */
 export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
   const path = parsed?.scriptPath;
@@ -515,23 +641,24 @@ export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
     return null;
   }
   const leafVersion = path.leafVersion;
-  const leafType = p2mrLeafType(leafVersion);
+  const waystone = !!parsed.waystone;
+  const leafType = waystone ? (leafVersion === LEAF_WAYSCRIPT ? 'wayscript' : 'unknown') : p2mrLeafType(leafVersion);
   const spend: P2mrSpend = {
-    outputType: parsed.p2mr ? 'p2mr' : 'p2tr',
+    outputType: waystone ? 'waystone' : parsed.p2mr ? 'p2mr' : 'p2tr',
     leafVersion,
     leafType,
     depth: path.merkleBranches.length,
     template: null,
     keys: [],
-    checks: tapscriptKeyChecks(path.script, leafVersion),
+    checks: tapscriptKeyChecks(path.script, leafVersion, waystone),
   };
   if (leafType === 'unknown') {
     // an undefined leaf version is not executed
     return spend;
   }
   const stack = parsed.stack || [];
-  const budget = witnessSize(parsed) + VALIDATION_WEIGHT_OFFSET;
-  const leaf = decodeTapscriptLeaf(path.script, leafVersion);
+  const budget = witnessSize(parsed) + (waystone ? 0 : VALIDATION_WEIGHT_OFFSET);
+  const leaf = decodeTapscriptLeaf(path.script, leafVersion, waystone);
   if (leaf) {
     spend.template = leaf.template;
     spend.threshold = leaf.threshold;
@@ -539,7 +666,9 @@ export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
     const signed = stack.length === leaf.keys.length;
     spend.keys = leaf.keys.map((key, i) => ({
       key,
-      signature: signed ? decodeP2mrSignature(stack[stack.length - 1 - i], key.type) : undefined,
+      signature: !signed ? undefined
+        : waystone ? decodeWayscriptSignature(stack[stack.length - 1 - i], key)
+          : decodeP2mrSignature(stack[stack.length - 1 - i], key.type),
     }));
     spend.validationWeight = { budget };
     if (signed) {
@@ -552,25 +681,30 @@ export function decodeP2mrSpend(parsed: ParsedTaproot): P2mrSpend | null {
 }
 
 /** A short name for a leaf script, for script tree views: e.g. "Hashstone SHRINCS", "Hashstone 2 of 3 SHRINCS / P-521". */
-export function p2mrLeafScriptLabel(scriptHex: string, leafVersion: number): string | null {
+export function p2mrLeafScriptLabel(scriptHex: string, leafVersion: number, waystone = false): string | null {
   if (leafVersion !== LEAF_TAPSCRIPT_C2) {
     return null;
   }
-  const leaf = decodeTapscriptLeaf(scriptHex, leafVersion);
+  const prefix = waystone ? 'Wayscript' : 'Hashstone';
+  const leaf = decodeTapscriptLeaf(scriptHex, leafVersion, waystone);
   if (!leaf) {
-    const checks = tapscriptKeyChecks(scriptHex, leafVersion);
+    const checks = tapscriptKeyChecks(scriptHex, leafVersion, waystone);
     const schemes = [checks.shrincs && 'SHRINCS', checks.p521 && 'P-521', checks.secp256k1 && 'secp256k1'].filter(Boolean);
-    return schemes.length ? `Hashstone script (${schemes.join(', ')})` : 'Hashstone script';
+    return schemes.length ? `${prefix} script (${schemes.join(', ')})` : `${prefix} script`;
   }
-  const names = leaf.keys.map(k => k.type === 'p521' ? 'P-521' : k.type === 'secp256k1' ? 'secp256k1' : p2mrKeyLabel(k.type));
+  const names = leaf.keys.map(k => k.type === 'hybrid' ? k.label.split(',')[0] : k.type === 'p521' ? 'P-521' : k.type === 'secp256k1' ? 'secp256k1' : p2mrKeyLabel(k.type));
   const label = leaf.template === 'multi' ? `${leaf.threshold} of ${leaf.keys.length} ${Array.from(new Set(names)).join(' / ')}` : names.join(' + ');
-  return `Hashstone ${label}`;
+  return `${prefix} ${label}`;
 }
 
 /** The signature scheme of a signature, in a few words: e.g. "SHRINCS stateful". */
 export function p2mrSignatureScheme(signature: P2mrSignature | null | undefined): string {
   if (!signature) {
     return 'none';
+  }
+  if (signature.wellFormed && [signature.secp256k1, signature.p521, signature.shrincs].filter(Boolean).length > 1) {
+    return [signature.secp256k1 && 'secp256k1', signature.p521 && 'P-521', signature.shrincs && `SHRINCS ${signature.shrincs.kind}`]
+      .filter(Boolean).join(' + ');
   }
   if (signature.secp256k1) {
     return 'secp256k1 (BIP 340)';
@@ -614,7 +748,7 @@ export function describeP2mrSignature(signature: P2mrSignature | null | undefine
     return `secp256k1 BIP 340 Schnorr (${SECP256K1_SIGNATURE_SIZE} bytes)`;
   }
   if (signature.p521) {
-    return `P-521 Schnorr (${P521_SIGNATURE_SIZE} bytes)`;
+    return `P-521 Schnorr (${signature.p521.length / 2} bytes)`;
   }
   const s = signature.shrincs;
   if (s?.kind === 'stateful') {

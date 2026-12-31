@@ -16,6 +16,8 @@ export class ScriptpubkeyTypePipe implements PipeTransform {
         return 'OP_RETURN';
       case 'v2_p2mr':
         return 'V2_P2MR';
+      case 'v3_waystone':
+        return 'V3_WAYSTONE';
       default:
         return value.toUpperCase();
     }

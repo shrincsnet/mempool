@@ -6,7 +6,7 @@ import { StateService } from '@app/services/state.service';
 import { hash, Hash } from '@app/shared/sha256';
 import { AddressType, AddressTypeInfo, detectAddressType } from '@app/shared/address-utils';
 import * as secp256k1 from '@noble/secp256k1';
-import { parseP2mr, decodeP2mrSpend, probableTapscriptSignatures, scriptPathFeatures, tapscriptStackLimit, hasOpSuccess } from '@app/shared/p2mr.utils';
+import { parseP2mr, decodeP2mrSpend, probableTapscriptSignatures, probableWayscriptSignatures, scriptPathFeatures, tapscriptStackLimit, hasOpSuccess } from '@app/shared/p2mr.utils';
 
 // Bitcoin Core default policy settings
 const MAX_STANDARD_TX_WEIGHT = 400_000;
@@ -232,7 +232,8 @@ function extractScriptSignatures(parsed: ParsedTaproot): SigInfo[] {
   }
   const candidates = spend.template
     ? spend.keys.map(item => item.signature)
-    : probableTapscriptSignatures(parsed.stack, { shrincs: spend.checks.shrincs > 0, p521: spend.checks.p521 > 0 });
+    : parsed.waystone ? probableWayscriptSignatures(parsed.stack, parsed.scriptPath.script)
+      : probableTapscriptSignatures(parsed.stack, { shrincs: spend.checks.shrincs > 0, p521: spend.checks.p521 > 0 });
   const signatures: SigInfo[] = [];
   for (const signature of candidates) {
     if (signature && signature.wellFormed && signature.sighash !== null) {
@@ -328,7 +329,8 @@ export function processInputSignatures(vin: Vin): SigInfo[] {
       signatures = extractScriptSignatures(parseTaproot(vin.witness));
       break;
     case 'v2_p2mr':
-      signatures = extractScriptSignatures(parseP2mr(vin.witness));
+    case 'v3_waystone':
+      signatures = extractScriptSignatures(parseP2mr(vin.witness, vin.prevout.scriptpubkey_type === 'v3_waystone'));
       break;
     default:
       // non-signed input types?
@@ -441,7 +443,8 @@ export function fillUnsignedInput(vin: Vin): { missingSigs: number, bytes: numbe
       }
       break;
     case 'v2_p2mr':
-      signatures = extractScriptSignatures(parseP2mr(vin.witness));
+    case 'v3_waystone':
+      signatures = extractScriptSignatures(parseP2mr(vin.witness, vin.prevout.scriptpubkey_type === 'v3_waystone'));
       break;
     case 'v1_p2tr': {
       const taprootInfo = parseTaproot(vin.witness);
@@ -565,13 +568,15 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
       return true;
     }
     // bad-witness-nonstandard
-    // Taproot (BIP 341) and Pay-to-Merkle-Root (BIP 360) script path spends, as the Hashstone node:
+    // Taproot (BIP 341), Pay-to-Merkle-Root (BIP 360) and Waystone script path spends, as the node:
     // no annex, a control block, and leaf version 0xc0 with stack items of up to 80 bytes or 0xc2 with
     // up to 5778 bytes; any other leaf version (DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) or an OP_SUCCESSx
-    // opcode (DISCOURAGE_OP_SUCCESS) is non-standard
+    // opcode (DISCOURAGE_OP_SUCCESS) is non-standard. Waystone has its own limit in leaf version 0xc2,
+    // the only standard one
     const spkType = vin.prevout?.scriptpubkey_type;
-    if ((spkType === 'v1_p2tr' || spkType === 'v2_p2mr') && vin.witness?.length) {
-      const info = spkType === 'v1_p2tr' ? parseTaproot(vin.witness) : parseP2mr(vin.witness);
+    if (['v1_p2tr', 'v2_p2mr', 'v3_waystone'].includes(spkType) && vin.witness?.length) {
+      const waystone = spkType === 'v3_waystone';
+      const info = spkType === 'v1_p2tr' ? parseTaproot(vin.witness) : parseP2mr(vin.witness, waystone);
       // annex is non-standard
       if (info.annex) {
         return true;
@@ -581,12 +586,12 @@ export function isNonStandard(tx: Transaction, height?: number, network?: string
         if (!info.controlBlock?.length) {
           return true;
         }
-        const limit = tapscriptStackLimit(info.scriptPath.leafVersion);
+        const limit = tapscriptStackLimit(info.scriptPath.leafVersion, waystone);
         if (limit === null || info.stack.some(v => v.length > limit * 2) || hasOpSuccess(info.scriptPath.script)) {
           return true;
         }
-      } else if (spkType === 'v2_p2mr') {
-        // P2MR has no key path
+      } else if (spkType !== 'v1_p2tr') {
+        // P2MR and Waystone have no key path
         return true;
       }
     }
@@ -882,11 +887,13 @@ export function getTransactionFlags(tx: Transaction, cpfpInfo?: CpfpInfo, replac
       case 'v0_p2wsh': flags |= TransactionFlags.p2wsh; break;
       case 'v1_p2tr': flags |= TransactionFlags.p2tr; break;
       case 'v2_p2mr': flags |= TransactionFlags.p2mr; break;
+      case 'v3_waystone': flags |= TransactionFlags.waystone; break;
     }
 
     // Parse the witness once for the script path, annex and sighash flags.
-    if (vin.prevout?.scriptpubkey_type === 'v1_p2tr' || vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
-      const parsed = vin.prevout.scriptpubkey_type === 'v1_p2tr' ? parseTaproot(vin.witness) : parseP2mr(vin.witness);
+    if (['v1_p2tr', 'v2_p2mr', 'v3_waystone'].includes(vin.prevout?.scriptpubkey_type)) {
+      const parsed = vin.prevout.scriptpubkey_type === 'v1_p2tr' ? parseTaproot(vin.witness)
+        : parseP2mr(vin.witness, vin.prevout.scriptpubkey_type === 'v3_waystone');
       flags |= getWitnessFlags(parsed);
       // Inscriptions use an OP_0 OP_IF ... OP_ENDIF envelope in a Taproot script path.
       if (!parsed.p2mr && parsed.scriptPath && vin.inner_witnessscript_asm?.includes('OP_0 OP_IF')) {
@@ -934,6 +941,7 @@ export function getTransactionFlags(tx: Transaction, cpfpInfo?: CpfpInfo, replac
       case 'v0_p2wsh': flags |= TransactionFlags.p2wsh; break;
       case 'v1_p2tr': flags |= TransactionFlags.p2tr; break;
       case 'v2_p2mr': flags |= TransactionFlags.p2mr; break;
+      case 'v3_waystone': flags |= TransactionFlags.waystone; break;
       case 'op_return': flags |= TransactionFlags.op_return; break;
     }
     if (vout.scriptpubkey_address) {
@@ -1187,8 +1195,8 @@ export function addInnerScriptsToVin(vin: Vin): void {
     vin.inner_witnessscript_asm = convertScriptSigAsm(witnessScript);
   }
 
-  // a P2MR (BIP 360) witness has the layout of a taproot script path spend
-  if ((vin.prevout.scriptpubkey_type === 'v1_p2tr' || vin.prevout.scriptpubkey_type === 'v2_p2mr') && vin.witness) {
+  // P2MR (BIP 360) and Waystone witnesses have the layout of a taproot script path spend
+  if (['v1_p2tr', 'v2_p2mr', 'v3_waystone'].includes(vin.prevout.scriptpubkey_type) && vin.witness) {
     const witnessScript = witnessToP2TRScript(vin.witness);
     if (witnessScript !== null) {
       vin.inner_witnessscript_asm = convertScriptSigAsm(witnessScript);
@@ -1842,6 +1850,10 @@ export function scriptPubKeyToAddress(scriptPubKey: string, network: string): { 
   if (/^5220[0-9a-f]{64}$/.test(scriptPubKey)) {
     return { address: p2mr(scriptPubKey.substring(4, 4 + 64), network), type: 'v2_p2mr' };
   }
+  // Waystone
+  if (/^5320[0-9a-f]{64}$/.test(scriptPubKey)) {
+    return { address: waystone(scriptPubKey.substring(4, 4 + 64), network), type: 'v3_waystone' };
+  }
   // multisig
   if (/^[0-9a-f]+ae$/.test(scriptPubKey)) {
     return { address: null, type: 'multisig' };
@@ -1874,7 +1886,7 @@ export function addressToScriptPubKey(address: string, network: string): { scrip
     return { scriptPubKey: base58ToSpk(address, network), type };
   }
 
-  if (type === 'v0_p2wpkh' || type === 'v0_p2wsh' || type === 'v1_p2tr' || type === 'v2_p2mr' || address === p2a(network)) {
+  if (type === 'v0_p2wpkh' || type === 'v0_p2wsh' || type === 'v1_p2tr' || type === 'v2_p2mr' || type === 'v3_waystone' || address === p2a(network)) {
     return { scriptPubKey: bech32ToSpk(address, network), type };
   }
   
@@ -1934,9 +1946,17 @@ function p2tr(pubKey: string, network: string): string {
 
 /** The address of a Pay-to-Merkle-Root output: the bech32m encoding of witness version 2 and the Merkle root */
 export function p2mr(merkleRoot: string, network: string): string {
+  return merkleRootAddress(merkleRoot, network, 2);
+}
+
+/** The address of a Waystone output: the same for witness version 3 */
+export function waystone(merkleRoot: string, network: string): string {
+  return merkleRootAddress(merkleRoot, network, 3);
+}
+
+function merkleRootAddress(merkleRoot: string, network: string, version: number): string {
   const rootArray = hexStringToUint8Array(merkleRoot);
   const hrp = ['testnet', 'testnet4', 'signet'].includes(network) ? 'tb' : 'bc';
-  const version = 2;
   const words = [version].concat(toWords(rootArray));
   return bech32Encode(hrp, words, 'bech32m');
 }
@@ -2497,8 +2517,11 @@ export interface ParsedTaproot {
   keyPath: boolean;
   // Pay-to-Merkle-Root (BIP 360) witness: no internal key, no key path
   p2mr?: boolean;
+  // Waystone witness: `p2mr` is set too, as the layout is the same
+  waystone?: boolean;
   scriptPath?: {
     p2mr?: boolean;
+    waystone?: boolean;
     leafVersion: number;
     parity: number;
     script: string;

@@ -19,6 +19,7 @@ export type AddressType = 'fee'
   | 'v0_p2wsh'
   | 'v1_p2tr'
   | 'v2_p2mr'
+  | 'v3_waystone'
   | 'confidential'
   | 'anchor'
   | 'unknown'
@@ -87,6 +88,8 @@ const p2wshRegex = RegExp('^q' + BECH32_CHARS_LW + '{58}$');
 const p2trRegex = RegExp('^p' + BECH32_CHARS_LW + '{58}$');
 // Pay-to-Merkle-Root (BIP 360): witness version 2 ('z') with a 32-byte program
 const p2mrRegex = RegExp('^z' + BECH32_CHARS_LW + '{58}$');
+// Waystone on SHRINCSnet: witness version 3 ('r') with a 32-byte program
+const waystoneRegex = RegExp('^r' + BECH32_CHARS_LW + '{58}$');
 const pubkeyRegex = RegExp('^' + `(04${HEX_CHARS}{128})|(0[23]${HEX_CHARS}{64})$`);
 
 export function detectAddressType(address: string, network: string): AddressType {
@@ -107,6 +110,8 @@ export function detectAddressType(address: string, network: string): AddressType
       return 'v1_p2tr';
     } else if (p2mrRegex.test(suffix)) {
       return 'v2_p2mr';
+    } else if (waystoneRegex.test(suffix)) {
+      return 'v3_waystone';
     }
   }
 
@@ -144,6 +149,8 @@ export class AddressTypeInfo {
   tapscript?: boolean;
   // Pay-to-Merkle-Root address: `tapscript` is set too, as its script tree is shown like a taproot one
   p2mr?: boolean;
+  // Waystone address: `tapscript` and `p2mr` are set too, as it has the same kind of script tree
+  waystone?: boolean;
   simplicity?: boolean;
 
   constructor (network: string, address: string, type?: AddressType, vin?: Vin[], vout?: Vout) {
@@ -167,6 +174,7 @@ export class AddressTypeInfo {
     cloned.isMultisig = this.isMultisig;
     cloned.tapscript = this.tapscript;
     cloned.p2mr = this.p2mr;
+    cloned.waystone = this.waystone;
     cloned.simplicity = this.simplicity;
     return cloned;
   }
@@ -198,19 +206,20 @@ export class AddressTypeInfo {
           }
         }
       }
-    // Pay-to-Merkle-Root: every spend reveals one leaf of the script tree
-    } else if (this.type === 'v2_p2mr') {
+    // Pay-to-Merkle-Root and Waystone: every spend reveals one leaf of the script tree
+    } else if (this.type === 'v2_p2mr' || this.type === 'v3_waystone') {
       this.p2mr = true;
+      this.waystone = this.type === 'v3_waystone';
       for (let i = 0; i < vin.length; i++) {
         const v = vin[i];
         if (!v.taprootInfo?.p2mr) {
-          v.taprootInfo = parseP2mr(v.witness);
+          v.taprootInfo = parseP2mr(v.witness, this.waystone);
         }
         const p2mrInfo = v.taprootInfo;
         if (p2mrInfo.scriptPath && v.inner_witnessscript_asm) {
           this.tapscript = true;
           const script = new ScriptInfo('inner_witnessscript', p2mrInfo.scriptPath.script, v.inner_witnessscript_asm, v.witness, p2mrInfo, vinIds?.[i]);
-          const label = p2mrLeafScriptLabel(p2mrInfo.scriptPath.script, p2mrInfo.scriptPath.leafVersion);
+          const label = p2mrLeafScriptLabel(p2mrInfo.scriptPath.script, p2mrInfo.scriptPath.leafVersion, this.waystone);
           if (label) {
             script.template = { type: 'p2mr', label };
           }
@@ -382,7 +391,7 @@ export function compareAddressInfo(a: AddressTypeInfo, b: AddressTypeInfo): Addr
   if (a.type !== b.type) {
     return { status: 'incomparable' };
   }
-  if (!['p2pkh', 'p2sh', 'p2sh-p2wpkh', 'p2sh-p2wsh', 'v0_p2wpkh', 'v0_p2wsh', 'v1_p2tr', 'v2_p2mr'].includes(a.type)) {
+  if (!['p2pkh', 'p2sh', 'p2sh-p2wpkh', 'p2sh-p2wsh', 'v0_p2wpkh', 'v0_p2wsh', 'v1_p2tr', 'v2_p2mr', 'v3_waystone'].includes(a.type)) {
     return { status: 'incomparable' };
   }
   const isBase58 = a.type === 'p2pkh' || a.type === 'p2sh';

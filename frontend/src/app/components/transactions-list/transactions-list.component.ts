@@ -339,9 +339,9 @@ export class TransactionsListComponent implements OnInit, OnChanges, OnDestroy {
         }
         // parse taproot spends
         for (const vin of tx.vin) {
-          // Pay-to-Merkle-Root spends: the witness is shown like a taproot script path spend
-          if (vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
-            vin.taprootInfo = parseP2mr(vin.witness);
+          // Pay-to-Merkle-Root and Waystone spends: the witness is shown like a taproot script path spend
+          if (vin.prevout?.scriptpubkey_type === 'v2_p2mr' || vin.prevout?.scriptpubkey_type === 'v3_waystone') {
+            vin.taprootInfo = parseP2mr(vin.witness, vin.prevout.scriptpubkey_type === 'v3_waystone');
             vin.p2mrInfo = decodeP2mrSpend(vin.taprootInfo);
             if (vin.witness?.some(w => w.length > 1000)) {
               tx.largeInput = true;

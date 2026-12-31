@@ -54,7 +54,7 @@ class TransactionUtils {
     const transaction = await api.$getRawTransaction(txId, false, addPrevouts, lazyPrevouts);
 
     // Core's lightweight mempool and recent-block fetches omit the spent output type, which the
-    // Hashstone classification of leaf version 0xc2 spends (Taproot or P2MR) needs.
+    // classification of leaf version 0xc2 spends (Taproot, P2MR or Waystone) needs.
     if (addMempoolData && !addPrevouts && !Common.isLiquid()) {
       for (const vin of transaction.vin) {
         if (vin.prevout || vin.witness?.length < 3) {
@@ -301,8 +301,8 @@ class TransactionUtils {
       vin.inner_witnessscript_asm = this.convertScriptSigAsm(witnessScript);
     }
 
-    // a P2MR (BIP 360) witness has the layout of a taproot script path spend
-    if ((vin.prevout.scriptpubkey_type === 'v1_p2tr' || vin.prevout.scriptpubkey_type === 'v2_p2mr') && vin.witness) {
+    // P2MR (BIP 360) and Waystone witnesses have the layout of a taproot script path spend
+    if (['v1_p2tr', 'v2_p2mr', 'v3_waystone'].includes(vin.prevout.scriptpubkey_type) && vin.witness) {
       const witnessScript = this.witnessToP2TRScript(vin.witness);
       if (witnessScript !== null) {
         vin.inner_witnessscript_asm = this.convertScriptSigAsm(witnessScript);
@@ -492,6 +492,7 @@ class TransactionUtils {
       'witness_v0_scripthash': 'v0_p2wsh',
       'witness_v1_taproot': 'v1_p2tr',
       'witness_v2_p2mr': 'v2_p2mr',
+      'witness_v3_waystone': 'v3_waystone',
       'nonstandard': 'nonstandard',
       'multisig': 'multisig',
       'anchor': 'anchor',

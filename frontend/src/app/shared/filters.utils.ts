@@ -29,7 +29,7 @@ export const TransactionFlags = {
   v3:                                                          0b00010000n,
   nonstandard:                                                 0b00100000n,
   hashstone:                                                   0b01000000n, // Hashstone: spends a leaf of version 0xc2 (Taproot or P2MR)
-  shrincs:                                                     0b10000000n, // Hashstone: a 0xc2 leaf checks a SHRINCS key (48 bytes)
+  shrincs:                                                     0b10000000n, // a Hashstone or Wayscript leaf checks a SHRINCS key
   // address types
   p2pk:                                               0b00000001_00000000n,
   p2ms:                                               0b00000010_00000000n,
@@ -44,8 +44,10 @@ export const TransactionFlags = {
   cpfp_child:                                0b00000010_00000000_00000000n,
   replacement:                               0b00000100_00000000_00000000n,
   acceleration:                              0b00001000_00000000_00000000n,
-  // Hashstone: a 0xc2 leaf checks a P-521 key (66 bytes)
+  // a Hashstone or Wayscript leaf checks a P-521 key
   p521:                                      0b00010000_00000000_00000000n,
+  // Waystone (witness v3) inputs or outputs
+  waystone:                                  0b00100000_00000000_00000000n,
   // data
   op_return:                        0b00000001_00000000_00000000_00000000n,
   fake_pubkey:                      0b00000010_00000000_00000000_00000000n,
@@ -99,6 +101,7 @@ export const TransactionFilters: { [key: string]: Filter } = {
     p2wsh: { key: 'p2wsh', label: 'P2WSH', flag: TransactionFlags.p2wsh, important: true, tooltip: false, },
     p2tr: { key: 'p2tr', label: 'Taproot', flag: TransactionFlags.p2tr, important: true, tooltip: false, },
     p2mr: { key: 'p2mr', label: 'P2MR', flag: TransactionFlags.p2mr, important: true, tooltip: false, },
+    waystone: { key: 'waystone', label: 'Waystone', flag: TransactionFlags.waystone, important: true, tooltip: false, },
     hashstone: { key: 'hashstone', label: 'Hashstone', flag: TransactionFlags.hashstone, important: true, tooltip: false, },
     shrincs: { key: 'shrincs', label: 'SHRINCS', flag: TransactionFlags.shrincs, important: true, tooltip: false, },
     p521: { key: 'p521', label: 'P-521', flag: TransactionFlags.p521, important: true, tooltip: false, },
@@ -127,7 +130,7 @@ export const TransactionFilters: { [key: string]: Filter } = {
 
 export const FilterGroups: { label: string, filters: Filter[]}[] = [
   { label: $localize`:@@885666551418fd59011ceb09d5c481095940193b:Features`, filters: ['rbf', 'no_rbf', 'v1', 'v2', 'v3', 'nonstandard', 'hashstone', 'shrincs', 'p521'] },
-  { label: $localize`Address Types`, filters: ['p2pk', 'p2ms', 'p2pkh', 'p2sh', 'p2wpkh', 'p2wsh', 'p2tr', 'p2mr'] },
+  { label: $localize`Address Types`, filters: ['p2pk', 'p2ms', 'p2pkh', 'p2sh', 'p2wpkh', 'p2wsh', 'p2tr', 'p2mr', 'waystone'] },
   { label: $localize`Behavior`, filters: ['cpfp_parent', 'cpfp_child', 'replacement', 'acceleration'] },
   { label: $localize`Data`, filters: ['op_return', 'fake_pubkey', 'fake_scripthash', 'inscription', 'annex'] },
   { label: $localize`Heuristics`, filters: ['coinjoin', 'consolidation', 'batch_payout'] },

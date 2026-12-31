@@ -27,14 +27,17 @@
 @if (isP2mr) {
   <span class="badge badge-success mr-1" i18n-ngbTooltip="tx-features.tag.p2mr-tooltip" ngbTooltip="This transaction uses Pay-to-Merkle-Root (BIP 360) outputs" placement="bottom">P2MR</span>
 }
+@if (isWaystone) {
+  <span class="badge badge-hashstone mr-1" ngbTooltip="This transaction uses Waystone outputs (witness version 3): a script tree whose leaves have secp256k1, P-521, SHRINCS and hybrid keys" placement="bottom">Waystone</span>
+}
 @if (hashstone) {
   <span class="badge badge-hashstone mr-1" ngbTooltip="Hashstone: an input is spent through a tapscript leaf of version 0xc2, where OP_CHECKSIG selects secp256k1, SHRINCS or P-521 by the size of the key" placement="bottom">Hashstone</span>
 }
 @if (shrincs) {
-  <span class="badge badge-hashstone mr-1" ngbTooltip="A Hashstone leaf of this transaction checks a SHRINCS key (48 bytes): post-quantum hash-based signatures" placement="bottom">SHRINCS</span>
+  <span class="badge badge-hashstone mr-1" ngbTooltip="A leaf that this transaction spends checks a SHRINCS key: post-quantum hash-based signatures" placement="bottom">SHRINCS</span>
 }
 @if (p521) {
-  <span class="badge badge-hashstone mr-1" ngbTooltip="A Hashstone leaf of this transaction checks a P-521 key (66 bytes): P-521 Schnorr signatures" placement="bottom">P-521</span>
+  <span class="badge badge-hashstone mr-1" ngbTooltip="A leaf that this transaction spends checks a P-521 key: P-521 Schnorr signatures" placement="bottom">P-521</span>
 }
 <ng-template [ngIf]="rbfEnabled">
 <span *ngIf="isRbfTransaction; else rbfDisabled" class="badge badge-success" i18n-ngbTooltip="RBF tooltip" ngbTooltip="This transaction supports Replace-By-Fee (RBF) allowing fee bumping" placement="bottom" i18n="tx-features.tag.rbf|RBF">RBF</span>

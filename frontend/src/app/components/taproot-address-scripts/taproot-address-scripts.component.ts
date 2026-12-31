@@ -53,6 +53,8 @@ export class TaprootAddressScriptsComponent implements OnChanges {
   isNUMS: boolean = false;
   // Pay-to-Merkle-Root: the root of the tree is the Merkle root itself, there is no internal key
   isP2mr: boolean = false;
+  // a Waystone tree is drawn like a P2MR one
+  isWaystone: boolean = false;
 
   chartOptions: EChartsOption = {};
   chartInitOptions = {
@@ -118,6 +120,7 @@ export class TaprootAddressScriptsComponent implements OnChanges {
     }
 
     this.isP2mr = !!scripts[0].taprootInfo.p2mr;
+    this.isWaystone = !!scripts[0].taprootInfo.waystone;
     if (!this.isP2mr) {
       // Expand the tree to include public key, internal key and merkle root
       const internalKeyNode = scripts[0].taprootInfo.scriptPath.internalKey;
@@ -231,7 +234,7 @@ export class TaprootAddressScriptsComponent implements OnChanges {
     if (depth === 0 && this.isP2mr && node.children) {
       node.symbol = 'none';
       node.label = {
-        formatter: '{pill|P2MR}',
+        formatter: this.isWaystone ? '{pill|Waystone}' : '{pill|P2MR}',
         offset: [0, -5],
         rich: {
           pill: {
@@ -314,7 +317,7 @@ export class TaprootAddressScriptsComponent implements OnChanges {
         node.tooltip = [
           { label: 'TapLeaf Hash', content: node.name.slice(0, 10) + '…' + node.name.slice(-10) },
           { label: 'Depth', content: (depth - depthOffset).toString() },
-          { label: 'Leaf Version', content: node.value.leafVersion.toString(16) + (this.isP2mr || node.value.leafVersion !== 0xc0 ? ` (${p2mrLeafLabel(node.value.leafVersion)})` : '') },
+          { label: 'Leaf Version', content: node.value.leafVersion.toString(16) + (this.isP2mr || node.value.leafVersion !== 0xc0 ? ` (${p2mrLeafLabel(node.value.leafVersion, this.isWaystone)})` : '') },
         ];
 
       } else if (node.special === 'internalKey') {

@@ -24,6 +24,13 @@ const MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE = 80;
 const MAX_STANDARD_TAPSCRIPT_C2_STACK_ITEM_SIZE = 5778;
 const TAPROOT_LEAF_TAPSCRIPT = 0xc0;
 const TAPROOT_LEAF_TAPSCRIPT_C2 = 0xc2;
+/** Wayscript, in Waystone outputs: the whole first byte of the control block is the leaf version */
+const WAYSTONE_LEAF_WAYSCRIPT = 0xc2;
+const MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE = 5973;
+/** the bits of a Wayscript key type, which is the first byte of a key */
+const WAYSCRIPT_KEY_SECP256K1 = 0x01;
+const WAYSCRIPT_KEY_P521 = 0x02;
+const WAYSCRIPT_KEY_SHRINCS = 0x40;
 // In leaf version 0xc2, OP_CHECKSIG, OP_CHECKSIGVERIFY and OP_CHECKSIGADD select the scheme by key size.
 const SECP256K1_PUBKEY_SIZE = 32;
 const SHRINCS_PUBKEY_SIZE = 48;
@@ -269,6 +276,9 @@ export class Common {
    * signatures in the initial stack (BIP 340 signatures are handled by setSchnorrSighashFlags).
    */
   static setTapscriptFlags(flags: bigint, vin: IEsploraApi.Vin): bigint {
+    if (vin.prevout?.scriptpubkey_type === 'v3_waystone') {
+      return this.setWayscriptFlags(flags, vin.witness);
+    }
     const type = vin.prevout?.scriptpubkey_type;
     if (type !== 'v2_p2mr' && type !== 'v1_p2tr') {
       return flags;
@@ -306,13 +316,72 @@ export class Common {
   }
 
   /**
-   * bad-witness-nonstandard for Taproot and P2MR spends, as IsWitnessStandard and the standard
+   * Flags of a Waystone spend: the SHRINCS and P-521 keys that a Wayscript leaf checks, hybrid keys
+   * included, and the hash types of probable signatures. A Wayscript key is a key type byte and the
+   * keys of its schemes. A signature is theirs in the same order, then a mandatory hash type byte.
+   */
+  static setWayscriptFlags(flags: bigint, witness: string[]): bigint {
+    if (!witness || witness.length < 2) {
+      return flags;
+    }
+    const hasAnnex = witness.length > 2 && witness[witness.length - 1].startsWith('50');
+    if (hasAnnex) {
+      flags |= TransactionFlags.annex;
+    }
+    const scriptIndex = witness.length - (hasAnnex ? 3 : 2);
+    if (parseInt(witness[scriptIndex + 1].slice(0, 2), 16) !== WAYSTONE_LEAF_WAYSCRIPT) {
+      return flags;
+    }
+    const keyTypes = this.wayscriptKeyTypes(witness[scriptIndex]);
+    if (keyTypes.some(type => type & WAYSCRIPT_KEY_SHRINCS)) {
+      flags |= TransactionFlags.shrincs;
+    }
+    if (keyTypes.some(type => type & WAYSCRIPT_KEY_P521)) {
+      flags |= TransactionFlags.p521;
+    }
+    for (const item of witness.slice(0, scriptIndex)) {
+      const isSignature = ['01', '02', '03', '81', '82', '83'].includes(item.slice(-2)) && keyTypes.some(type => {
+        const fixed = (type & WAYSCRIPT_KEY_SECP256K1 ? 64 : 0) + (type & WAYSCRIPT_KEY_P521 ? 131 : 0);
+        const shrincs = type & WAYSCRIPT_KEY_SHRINCS ? shrincsSignatureSize(parseInt(item.slice(fixed * 2, fixed * 2 + 2), 16)) : 0;
+        return item.length / 2 === fixed + shrincs + 1;
+      });
+      if (isSignature) {
+        flags = this.setSighashFlags(flags, item);
+      }
+    }
+    return flags;
+  }
+
+  /** The key types of the keys of defined types, pushed right before OP_CHECKSIG* in a Wayscript leaf. */
+  static wayscriptKeyTypes(scriptHex: string): number[] {
+    let ops: (number | Buffer)[];
+    try {
+      ops = bitcoinjs.script.decompile(Buffer.from(scriptHex || '', 'hex')) || [];
+    } catch (e) {
+      return [];
+    }
+    return ops.flatMap((op, i) => {
+      const key = ops[i - 1];
+      if (typeof op !== 'number' || ![0xac, 0xad, 0xba].includes(op) || key === undefined || typeof key === 'number' || !key.length) {
+        return [];
+      }
+      const type = key[0];
+      const size = 1 + (type & WAYSCRIPT_KEY_SECP256K1 ? SECP256K1_PUBKEY_SIZE : 0)
+        + (type & WAYSCRIPT_KEY_P521 ? P521_PUBKEY_SIZE : 0) + (type & WAYSCRIPT_KEY_SHRINCS ? SHRINCS_PUBKEY_SIZE : 0);
+      const defined = type !== 0 && !(type & ~(WAYSCRIPT_KEY_SECP256K1 | WAYSCRIPT_KEY_P521 | WAYSCRIPT_KEY_SHRINCS));
+      return defined && key.length === size ? [type] : [];
+    });
+  }
+
+  /**
+   * bad-witness-nonstandard for Taproot, P2MR and Waystone spends, as IsWitnessStandard and the standard
    * script verification flags of the Hashstone node: no annex, a control block, leaf version 0xc0
    * with stack items of up to 80 bytes or 0xc2 with up to 5778 bytes, no other leaf version
    * (SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) and no OP_SUCCESSx
-   * (SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS).
+   * (SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS). In Waystone outputs only leaf version 0xc2 is standard,
+   * with stack items of up to 5973 bytes, and there is no parity bit to ignore.
    */
-  static isNonStandardTaprootWitness(witness: string[], type: 'v1_p2tr' | 'v2_p2mr'): boolean {
+  static isNonStandardTaprootWitness(witness: string[], type: 'v1_p2tr' | 'v2_p2mr' | 'v3_waystone'): boolean {
     const hasAnnex = witness.length > 1 && witness[witness.length - 1].startsWith('50');
     // annex is non-standard
     if (hasAnnex) {
@@ -320,16 +389,22 @@ export class Common {
     }
     if (witness.length < 2) {
       // a key path spend: Taproot only
-      return type === 'v2_p2mr';
+      return type !== 'v1_p2tr';
     }
     const controlBlock = witness[witness.length - 1];
     // control block is required
     if (!controlBlock.length) {
       return true;
     }
-    const leafVersion = parseInt(controlBlock.slice(0, 2), 16) & 0xfe;
+    const controlByte = parseInt(controlBlock.slice(0, 2), 16);
+    const leafVersion = controlByte & 0xfe;
     let limit: number;
-    if (leafVersion === TAPROOT_LEAF_TAPSCRIPT) {
+    if (type === 'v3_waystone') {
+      if (controlByte !== WAYSTONE_LEAF_WAYSCRIPT) {
+        return true;
+      }
+      limit = MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE;
+    } else if (leafVersion === TAPROOT_LEAF_TAPSCRIPT) {
       limit = MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
     } else if (leafVersion === TAPROOT_LEAF_TAPSCRIPT_C2) {
       limit = MAX_STANDARD_TAPSCRIPT_C2_STACK_ITEM_SIZE;
@@ -444,9 +519,9 @@ export class Common {
         return true;
       }
       // bad-witness-nonstandard
-      // Taproot (BIP 341) and Pay-to-Merkle-Root (BIP 360) share the policy of script path spends
+      // Taproot (BIP 341), Pay-to-Merkle-Root (BIP 360) and Waystone script path spends
       const type = vin.prevout?.scriptpubkey_type;
-      if ((type === 'v1_p2tr' || type === 'v2_p2mr') && vin.witness?.length && this.isNonStandardTaprootWitness(vin.witness, type)) {
+      if ((type === 'v1_p2tr' || type === 'v2_p2mr' || type === 'v3_waystone') && vin.witness?.length && this.isNonStandardTaprootWitness(vin.witness, type)) {
         return true;
       }
       // TODO: other bad-witness-nonstandard cases
@@ -833,6 +908,7 @@ export class Common {
               flags |= TransactionFlags.annex;
             }
           } break;
+          case 'v3_waystone': flags |= TransactionFlags.waystone; break;
         }
       } else {
         // no prevouts, optimistically check witness-bearing inputs
@@ -851,6 +927,8 @@ export class Common {
       // sighash flags (a P2MR spend is a script path spend, with BIP 340 signatures as in Taproot)
       if (vin.prevout?.scriptpubkey_type === 'v1_p2tr' || vin.prevout?.scriptpubkey_type === 'v2_p2mr') {
         flags |= this.setSchnorrSighashFlags(flags, vin.witness);
+      } else if (vin.prevout?.scriptpubkey_type === 'v3_waystone') {
+        // done by setTapscriptFlags
       } else if (vin.witness) {
         flags |= this.setSegwitSighashFlags(flags, vin.witness);
       } else if (vin.scriptsig?.length) {
@@ -893,6 +971,7 @@ export class Common {
         case 'v0_p2wsh': flags |= TransactionFlags.p2wsh; break;
         case 'v1_p2tr': flags |= TransactionFlags.p2tr; break;
         case 'v2_p2mr': flags |= TransactionFlags.p2mr; break;
+        case 'v3_waystone': flags |= TransactionFlags.waystone; break;
         case 'op_return': flags |= TransactionFlags.op_return; break;
       }
       if (vout.scriptpubkey_address) {
